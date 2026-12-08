@@ -35,6 +35,23 @@ root.station[0] = { name, abbr, etd: [
 - Errors come back with **HTTP 200**: `root.message.error.text` e.g. `"Invalid orig"` (`etd-error.json`). Always check for it.
 - `root.time` is Pacific time with a zone abbreviation; prefer server receive time for "updated at".
 
+## Normalized API (what the browser gets; implemented in `server/normalize.js`, `server/app.js`)
+`GET /api/departures/:abbr` (case-insensitive, validated against the station list) ->
+```
+{ station:{abbr,name}, updatedAt:"UTC ISO (server receive time)", serverTime:"UTC ISO now", stale:false,
+  platforms:[{ platform:1, directions:["South"], departures:[
+    { destination, destinationAbbr, minutes:6, leaving:false, cars:6, line:"BLUE", color:"#0099cc",
+      bikes:true, delayMinutes:0, delayed:false, cancelled:false, limited:false } ] }] }
+```
+- `"Leaving"` -> `minutes:0, leaving:true`. `delayMinutes = round(delay/60)`; BART's `minutes` already include delay.
+- Departures sorted by minutes then destination; platforms by number. No trains -> `platforms:[]`, `stale:false`.
+- `stale:true` = BART failed, last good payload with its original `updatedAt`. Estimates with unparseable minutes/platform are dropped.
+- Errors (JSON `{error}`): `404 unknown_station`, `502 upstream_unavailable` (no earlier data), `404 not_found` (other /api paths).
+`GET /api/stations` -> `{ stations:[{abbr,name,city,lat,lon}] sorted by name, updatedAt }` (`updatedAt:null` if served from the bundled `server/data/stations.json` snapshot).
+`GET /api/health` -> `{ ok, version, mock, time, upstream:{lastSuccessAt,lastErrorAt,lastError} }` (`lastError` is a short code: `timeout`, `network`, `http_5xx`, `bart_error`, ...).
+Server behavior: ETD cache 20 s per station with coalescing; after a failure the next upstream attempt waits 20 s; client timeout 5 s, one retry after 500 ms on network/timeout/5xx only.
+Mock mode (`--mock`): `etd-<abbr>.json` if present (EMBR), else `etd-empty.json`; no network.
+
 ## Fixtures (`tests/fixtures/`)
 `etd-embr.json` (real, daytime) · `etd-empty.json` (hand-made) · `etd-error.json` (real) · `stations.json` (real) · `bsa.json` (real, one active advisory).
 Capture more: `curl -s "https://api.bart.gov/api/etd.aspx?cmd=etd&orig=XXXX&key=$KEY&json=y" -o tests/fixtures/etd-xxxx.json`, then check it contains no key.

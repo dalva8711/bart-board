@@ -20,6 +20,8 @@ test('GET /api/health reports ok, version and mock flag', async () => {
   assert.equal(body.ok, true);
   assert.match(body.version, /^\d+\.\d+\.\d+$/);
   assert.equal(body.mock, true);
+  assert.ok(!Number.isNaN(Date.parse(body.time)));
+  assert.deepEqual(Object.keys(body.upstream).sort(), ['lastError', 'lastErrorAt', 'lastSuccessAt']);
 });
 
 test('serves the board page at /', async () => {

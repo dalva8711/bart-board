@@ -173,8 +173,8 @@ Every phase goes through this cycle:
 
 **Owner:** `bart-backend`
 
-- [ ] BART client module: `getDepartures(station)`, `getStations()`, with timeouts (~5 s) and retries with backoff.
-- [ ] Normalize to a stable shape, e.g.:
+- [x] BART client module: `getDepartures(station)`, `getStations()`, with timeouts (~5 s) and retries with backoff.
+- [x] Normalize to a stable shape, e.g.:
   ```json
   {
     "station": { "abbr": "MONT", "name": "Montgomery St." },
@@ -194,12 +194,12 @@ Every phase goes through this cycle:
   }
   ```
   - `"Leaving"` → `minutes: 0, leaving: true`; numbers as numbers; departures sorted by time; arrays always arrays.
-- [ ] In-memory cache per station (TTL ~20 s) + request coalescing (two clients asking at once → one upstream call).
-- [ ] On upstream failure, serve last good payload with `stale: true` and its original `updatedAt`.
-- [ ] Endpoints: `GET /api/stations`, `GET /api/departures/:abbr`, `GET /api/health`.
-- [ ] Validate station abbreviations against the station list (no arbitrary strings to upstream).
-- [ ] `MOCK=1` mode that serves fixtures, for offline dev and deterministic UI tests.
-- [ ] Unit tests for normalization (all fixtures), caching, stale fallback, bad input.
+- [x] In-memory cache per station (TTL ~20 s) + request coalescing (two clients asking at once → one upstream call).
+- [x] On upstream failure, serve last good payload with `stale: true` and its original `updatedAt`.
+- [x] Endpoints: `GET /api/stations`, `GET /api/departures/:abbr`, `GET /api/health`.
+- [x] Validate station abbreviations against the station list (no arbitrary strings to upstream).
+- [x] `MOCK=1` mode that serves fixtures, for offline dev and deterministic UI tests.
+- [x] Unit tests for normalization (all fixtures), caching, stale fallback, bad input.
 
 **Acceptance:** all unit tests pass; `curl /api/departures/EMBR` returns normalized JSON; killing
 network access returns `stale: true` instead of an error.

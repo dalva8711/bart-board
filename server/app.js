@@ -2,24 +2,105 @@ import express from 'express';
 import path from 'node:path';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { createCache } from './cache.js';
+import { normalizeEtd, normalizeStations } from './normalize.js';
+import { liveSource, mockSource } from './sources.js';
 
 const rootDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const defaultFixturesDir = path.join(rootDir, 'tests', 'fixtures');
+const snapshotPath = path.join(rootDir, 'server', 'data', 'stations.json');
+
+const ETD_TTL_MS = 20_000;
+const STATIONS_TTL_MS = 24 * 60 * 60 * 1000;
+const STATIONS_RETRY_MS = 60_000;
+const ABBR_RE = /^[A-Za-z0-9]{4}$/;
 
 /**
  * Builds the Express app. Kept separate from index.js so tests can start it on a random port.
- * @param {{ mock?: boolean }} options
+ * @param {{
+ *   mock?: boolean,
+ *   source?: { etd(abbr: string): Promise<object>, stations(): Promise<object> },
+ *   apiKey?: string,
+ *   now?: () => number,
+ *   fixturesDir?: string,
+ * }} options  `source` and `now` exist so tests can inject fakes.
  */
-export function createApp({ mock = false } = {}) {
+export function createApp({ mock = false, source, apiKey, now = Date.now, fixturesDir = defaultFixturesDir } = {}) {
+  const upstream = source ?? (mock ? mockSource(fixturesDir) : liveSource({ apiKey }));
+  const health = { lastSuccessAt: null, lastErrorAt: null, lastError: null };
+
+  // Records upstream outcome for /api/health. Only short codes are kept, never messages or URLs.
+  async function tracked(fn) {
+    try {
+      const out = await fn();
+      health.lastSuccessAt = new Date(now()).toISOString();
+      return out;
+    } catch (err) {
+      health.lastErrorAt = new Date(now()).toISOString();
+      health.lastError = typeof err?.code === 'string' && /^[a-z0-9_]{1,30}$/.test(err.code) ? err.code : 'error';
+      throw err;
+    }
+  }
+
+  const stationsCache = createCache({ ttlMs: STATIONS_TTL_MS, failureTtlMs: STATIONS_RETRY_MS, now });
+  const etdCache = createCache({ ttlMs: ETD_TTL_MS, now });
+
+  /** Never throws: live list, else last good, else the bundled snapshot (updatedAt null). */
+  async function getStations() {
+    try {
+      const r = await stationsCache.get('stations', () => tracked(async () => normalizeStations(await upstream.stations())));
+      return { stations: r.value, updatedAt: new Date(r.fetchedAt).toISOString() };
+    } catch {
+      const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8'));
+      return { stations: normalizeStations(snapshot), updatedAt: null };
+    }
+  }
+
   const app = express();
   app.disable('x-powered-by');
 
   app.get('/api/health', (req, res) => {
-    res.json({ ok: true, version, mock, time: new Date().toISOString() });
+    res.json({ ok: true, version, mock, time: new Date(now()).toISOString(), upstream: { ...health } });
   });
 
-  // Phase 1 adds /api/stations and /api/departures/:abbr here.
+  app.get('/api/stations', async (req, res) => {
+    res.json(await getStations());
+  });
+
+  app.get('/api/departures/:abbr', async (req, res) => {
+    const abbr = String(req.params.abbr).toUpperCase();
+    const { stations } = await getStations();
+    const station = ABBR_RE.test(abbr) ? stations.find((s) => s.abbr === abbr) : undefined;
+    if (!station) return res.status(404).json({ error: 'unknown_station' });
+
+    let result;
+    try {
+      result = await etdCache.get(abbr, () => tracked(async () => normalizeEtd(await upstream.etd(abbr), station)));
+    } catch {
+      return res.status(502).json({ error: 'upstream_unavailable' });
+    }
+    res.json({
+      station: { abbr: station.abbr, name: station.name },
+      updatedAt: new Date(result.fetchedAt).toISOString(),
+      serverTime: new Date(now()).toISOString(),
+      stale: result.stale,
+      platforms: result.value.platforms,
+    });
+  });
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({ error: 'not_found' });
+  });
 
   app.use(express.static(path.join(rootDir, 'public')));
+
+  // Express 5 forwards rejected async handlers here. Log only the error name, never details.
+  app.use((err, req, res, next) => {
+    console.error(`request failed: ${err?.name ?? 'Error'}`);
+    if (res.headersSent) return next(err);
+    res.status(500).json({ error: 'internal' });
+  });
+
   return app;
 }
