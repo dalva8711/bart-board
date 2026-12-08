@@ -1,11 +1,14 @@
-// Board page: polling loop, rendering, fit-to-screen, clock and footer.
+// Board page: settings, polling loop, rendering, fit-to-screen, clock and footer.
 // All API text goes through textContent; line colors only through safeColor (in buildRows).
-import { buildRows, formatTime, dataAgeMs, freshness, formatAge, formatClock } from './model.js';
+import { buildRows, filterPlatforms, formatTime, dataAgeMs, freshness, formatAge, formatClock } from './model.js';
+import { DEFAULTS, parseUrlOverrides, loadLocal, saveLocal, resolveStartup, effective, validate } from './settings.js';
+import { initPanel } from './panel.js';
 
 const POLL_MS = 15_000;
 const FETCH_TIMEOUT_MS = 12_000;
 const TICK_MS = 1_000;
-const DEFAULT_STATION = 'EMBR';
+const SETTINGS_TIMEOUT_MS = 12_000;
+const SETTINGS_RETRY_MS = 60_000;
 const STATION_RE = /^[A-Z0-9]{4}$/;
 
 const $ = (id) => document.getElementById(id);
@@ -19,10 +22,27 @@ const els = {
   status: $('status'),
 };
 
-const stationParam = new URLSearchParams(location.search).get('station');
-const station = (stationParam?.trim() || DEFAULT_STATION).toUpperCase();
+// ---------- Settings ----------
+// defaults < saved (localStorage, synced with the server) < URL overrides (this load only).
+// See docs/phases/PHASE-3.md, "Client: where settings come from".
+
+function getStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null; // storage disabled: the board works from the server copy or defaults
+  }
+}
+const storage = getStorage();
+
+let overrides = parseUrlOverrides(location.search);
+let local = loadLocal(storage); // { settings, savedAt, pending } | null
+let settings = effective(local?.settings ?? null, overrides);
 
 const state = {
+  station: settings.station,
+  generation: 0, // bumped on every station switch; late responses for older ones are ignored
+  controller: null, // AbortController of the request in flight; a station switch aborts it
   payload: null, // last good response
   receivedAt: 0, // client clock when it arrived
   outcome: null, // 'ok' | 'offline' (our server unreachable) | 'upstream' (server up, BART not)
@@ -41,73 +61,74 @@ const state = {
 // The next poll is armed when a request starts, so the cadence is a steady 15 s regardless of
 // latency. Requests never overlap: the 12 s timeout ends a request before the next one is due,
 // and if one is somehow still running, the due poll runs right after it finishes.
+// A station switch aborts the request in flight and bumps state.generation; a request that
+// started for an older generation changes nothing when it finishes (the abort is not a failure).
 async function poll() {
   if (state.stopped) return;
   if (state.inFlight) {
     state.pollDue = true;
     return;
   }
+  const gen = state.generation;
   state.inFlight = true;
   state.lastStart = Date.now();
   clearTimeout(state.timer);
   state.timer = setTimeout(poll, POLL_MS);
-  try {
-    let res;
-    try {
-      res = await fetch(`/api/departures/${encodeURIComponent(station)}`, {
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-      });
-    } catch {
-      onFailure('offline');
-      return;
-    }
-    if (res.status === 404) {
-      let body = null;
-      try {
-        body = await res.json();
-      } catch (err) {
-        if (isAbort(err)) {
-          onFailure('offline');
-          return;
-        }
-      }
-      if (body?.error === 'unknown_station') {
-        stop();
-        return;
-      }
-      onFailure('upstream');
-      return;
-    }
-    if (!res.ok) {
-      onFailure('upstream');
-      return;
-    }
-    let payload;
-    try {
-      payload = await res.json();
-    } catch (err) {
-      // A timeout while reading the body means our server stopped answering.
-      onFailure(isAbort(err) ? 'offline' : 'upstream');
-      return;
-    }
-    if (!payload || !Array.isArray(payload.platforms)) {
-      onFailure('upstream');
-      return;
-    }
-    state.payload = payload;
+  const controller = new AbortController();
+  state.controller = controller;
+  const result = await fetchDepartures(state.station, controller.signal);
+  if (gen !== state.generation) return; // switched meanwhile: switchStation already reset the flags
+  state.controller = null;
+  state.inFlight = false;
+  if (result.kind === 'ok') {
+    state.payload = result.payload;
     state.receivedAt = Date.now();
     state.outcome = 'ok';
     state.failure = null;
-  } finally {
-    state.inFlight = false;
-    update();
-    if (state.pollDue && !state.stopped) {
-      state.pollDue = false;
-      poll();
-    }
+  } else if (result.kind === 'unknown') {
+    stop();
+  } else {
+    onFailure(result.kind);
   }
+  update();
+  if (result.kind !== 'offline') retrySettings(); // our server answered
+  if (state.pollDue && !state.stopped) {
+    state.pollDue = false;
+    poll();
+  }
+}
+
+/** @returns {Promise<{ kind: 'ok', payload: object } | { kind: 'offline'|'upstream'|'unknown' }>} */
+async function fetchDepartures(station, abortSignal) {
+  let res;
+  try {
+    res = await fetch(`/api/departures/${encodeURIComponent(station)}`, {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: AbortSignal.any([abortSignal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+    });
+  } catch {
+    return { kind: 'offline' };
+  }
+  if (res.status === 404) {
+    let body = null;
+    try {
+      body = await res.json();
+    } catch (err) {
+      if (isAbort(err)) return { kind: 'offline' };
+    }
+    return { kind: body?.error === 'unknown_station' ? 'unknown' : 'upstream' };
+  }
+  if (!res.ok) return { kind: 'upstream' };
+  let payload;
+  try {
+    payload = await res.json();
+  } catch (err) {
+    // A timeout while reading the body means our server stopped answering.
+    return { kind: isAbort(err) ? 'offline' : 'upstream' };
+  }
+  if (!payload || !Array.isArray(payload.platforms)) return { kind: 'upstream' };
+  return { kind: 'ok', payload };
 }
 
 const isAbort = (err) => err?.name === 'AbortError' || err?.name === 'TimeoutError';
@@ -120,6 +141,37 @@ function onFailure(kind) {
 function stop() {
   state.stopped = true;
   clearTimeout(state.timer);
+}
+
+/** Shows `abbr` from scratch: loading state, immediate poll. Also leaves the unknown state. */
+function switchStation(abbr) {
+  state.generation++;
+  clearTimeout(state.timer);
+  state.controller?.abort(); // the old poll sees a newer generation and does nothing
+  state.controller = null;
+  Object.assign(state, {
+    station: abbr,
+    payload: null,
+    receivedAt: 0,
+    outcome: null,
+    failure: null,
+    stopped: false,
+    inFlight: false,
+    pollDue: false,
+    lastStart: -Infinity,
+    renderedPayload: null,
+  });
+  fullRows = null;
+  els.board.replaceChildren();
+  els.name.textContent = '';
+  els.status.textContent = '';
+  if (!STATION_RE.test(abbr)) {
+    stop();
+    update();
+    return;
+  }
+  update();
+  poll();
 }
 
 // Coming back into view: poll now only if a poll is overdue; otherwise keep the timer.
@@ -139,8 +191,10 @@ function setView(view) {
 function update() {
   els.clock.textContent = formatClock(new Date());
 
+  panel?.refresh();
+
   if (state.stopped) {
-    els.message.textContent = `Unknown station "${station}"`;
+    els.message.textContent = `Unknown station "${state.station}"`;
     els.name.textContent = '';
     setView('unknown');
     return;
@@ -161,7 +215,7 @@ function update() {
     return;
   }
 
-  els.name.textContent = typeof p.station?.name === 'string' ? p.station.name : station;
+  els.name.textContent = typeof p.station?.name === 'string' ? p.station.name : state.station;
 
   const ageMs = dataAgeMs(p, state.receivedAt, Date.now());
   const f = freshness({
@@ -179,12 +233,12 @@ function update() {
   if (els.status.textContent !== text) els.status.textContent = text;
   els.status.dataset.freshness = f.level;
 
-  const rows = buildRows(p.platforms);
+  const rows = buildRows(filterPlatforms(p.platforms, settings), settings.timesPerRow);
   if (f.noData) {
     els.message.textContent = `No live data · last update ${lastUpdate}`;
     setView('nodata');
   } else if (rows.length === 0) {
-    els.message.textContent = 'No scheduled departures';
+    els.message.textContent = `No scheduled departures${filterHint(settings)}`;
     setView('empty');
   } else {
     const wasHidden = state.view !== 'board';
@@ -193,6 +247,14 @@ function update() {
     if (wasHidden || state.renderedPayload !== p) renderBoard(rows, p);
   }
   els.board.classList.toggle('is-dim', f.dim);
+}
+
+/** " · Platform 2 only", " · Northbound only", or "" with no filter. */
+function filterHint({ platform, direction }) {
+  const parts = [];
+  if (platform != null) parts.push(`Platform ${platform}`);
+  if (direction) parts.push(`${direction}bound`);
+  return parts.length ? ` · ${parts.join(' · ')} only` : '';
 }
 
 // ---------- Board rendering ----------
@@ -420,13 +482,165 @@ new ResizeObserver(() => {
   if (state.view === 'board' && Math.abs(els.header.offsetHeight - fittedHeaderHeight) > 0.5) scheduleRefit();
 }).observe(els.header);
 
+// ---------- Settings: panel changes and server sync ----------
+
+/** Applies new saved settings (and the current overrides) to the board. */
+function applySaved(rec) {
+  local = rec;
+  saveLocal(storage, rec);
+  const next = effective(rec.settings, overrides);
+  const prev = settings;
+  settings = next;
+  if (next.station !== state.station) {
+    switchStation(next.station);
+  } else if (next.platform !== prev.platform || next.direction !== prev.direction || next.timesPerRow !== prev.timesPerRow) {
+    state.renderedPayload = null; // re-render the current payload with the new filter/times
+    update();
+  } else {
+    panel?.refresh();
+  }
+}
+
+/**
+ * A tap in the panel: drop URL overrides, save locally as pending, push to the server.
+ * Saves what the board is showing plus the change, except when the shown station is unknown or
+ * unsaveable: then the stored settings plus the change (an unknown station is never saved).
+ */
+function changeSettings(patch) {
+  const stored = { ...DEFAULTS, ...(local?.settings ?? {}) };
+  let v = state.stopped ? { ok: false } : validate({ ...settings, ...patch });
+  if (!v.ok) v = validate({ ...stored, ...patch });
+  if (!v.ok) v = validate({ ...DEFAULTS, ...patch });
+  if (!v.ok) return;
+  if (Object.keys(overrides).length > 0) {
+    overrides = {};
+    history.replaceState(history.state, '', location.pathname + location.hash);
+  }
+  applySaved({ settings: v.settings, savedAt: local?.savedAt ?? null, pending: true });
+  pushSettings();
+}
+
+// The last copy the server accepted (PUT 200 or adopted from GET). A record that isn't pending
+// was synced or adopted, or is an old record from before syncing existed.
+let confirmed = local && !local.pending ? local : null;
+
+let putting = false; // at most one PUT at a time
+
+/**
+ * Sends the local copy while it is pending, one PUT at a time. If `local` changed while a PUT
+ * was out, the latest copy is sent next, so the server never ends up with an older copy and a
+ * newer savedAt. A network/timeout/5xx failure leaves `pending` set for a later retry.
+ */
+async function pushSettings() {
+  if (putting) return; // the running loop picks up the latest local when its PUT finishes
+  putting = true;
+  try {
+    while (local?.pending) {
+      const sent = local;
+      const r = await putOnce(sent.settings);
+      if (r.kind === 'failed') return;
+      if (r.kind === 'ok') confirmed = { settings: sent.settings, savedAt: r.savedAt, pending: false };
+      if (local !== sent) continue; // changed meanwhile: send the latest
+      if (r.kind === 'ok') {
+        local = confirmed;
+        saveLocal(storage, local);
+      } else {
+        // The server refuses this copy (e.g. a station it doesn't know): retrying won't help.
+        // Go back to the last accepted copy (or defaults) so a reload doesn't bring it back.
+        applySaved(confirmed ?? { settings: { ...DEFAULTS }, savedAt: null, pending: false });
+      }
+    }
+  } finally {
+    putting = false;
+  }
+}
+
+/** @returns {Promise<{ kind: 'ok', savedAt: string|null } | { kind: 'rejected' } | { kind: 'failed' }>} */
+async function putOnce(body) {
+  try {
+    const res = await fetch('/api/settings', {
+      method: 'PUT',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(SETTINGS_TIMEOUT_MS),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      const savedAt = typeof json?.savedAt === 'string' && Number.isFinite(Date.parse(json.savedAt)) ? json.savedAt : null;
+      return { kind: 'ok', savedAt };
+    }
+    if (res.status >= 400 && res.status < 500) return { kind: 'rejected' };
+    return { kind: 'failed' };
+  } catch {
+    return { kind: 'failed' };
+  }
+}
+
+let synced = false; // the startup GET has been answered and acted on
+let syncing = false;
+
+/** Startup sync with GET /api/settings, per resolveStartup. Retried until the server answers. */
+async function syncSettings() {
+  if (syncing) return;
+  syncing = true;
+  try {
+    const before = local;
+    let server = null;
+    try {
+      const res = await fetch('/api/settings', {
+        cache: 'no-store',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(SETTINGS_TIMEOUT_MS),
+      });
+      if (res.ok) {
+        const body = await res.json();
+        server = { settings: body?.settings ?? null, savedAt: body?.savedAt ?? null };
+      }
+    } catch {
+      server = null;
+    }
+    if (server === null) return; // keep local; retried later
+    synced = true;
+    // A panel tap happened meanwhile: its own PUT carries the latest copy.
+    if (local !== before) return;
+    const decision = resolveStartup(local, server);
+    if (decision.action === 'adopt') {
+      confirmed = { settings: decision.settings, savedAt: decision.savedAt, pending: false };
+      applySaved(confirmed);
+    } else if (decision.action === 'push') {
+      pushSettings();
+    }
+  } finally {
+    syncing = false;
+  }
+}
+
+/**
+ * Retries a failed startup sync or a pending save. Called after any response from our own
+ * server (it is up, even if BART isn't) and on a slow timer, so it also happens in the unknown
+ * or waiting states. At most one sync or PUT is ever in flight.
+ */
+function retrySettings() {
+  if (syncing || putting) return;
+  if (!synced) syncSettings();
+  else if (local?.pending) pushSettings();
+}
+setInterval(retrySettings, SETTINGS_RETRY_MS);
+
 // ---------- Start ----------
 
-if (!STATION_RE.test(station)) {
-  stop();
-  update();
-} else {
-  update();
-  setInterval(update, TICK_MS);
-  poll();
-}
+const panel = initPanel({
+  getContext: () => ({
+    settings: { ...settings, station: state.station },
+    platforms: Array.isArray(state.payload?.platforms) ? state.payload.platforms : [],
+  }),
+  onStation: (abbr) => changeSettings({ station: abbr, platform: null, direction: null }),
+  onFilter: ({ platform, direction }) => changeSettings({ platform, direction }),
+  onTimes: (timesPerRow) => changeSettings({ timesPerRow }),
+});
+
+// Render from local/URL settings right away; the server sync runs alongside the first poll.
+setInterval(update, TICK_MS);
+switchStation(state.station);
+syncSettings();

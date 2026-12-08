@@ -19,6 +19,12 @@
 | 2026-12-07 | Old data: footer amber at ≥ 60 s or `stale`, red when our server is unreachable; times dimmed at 3 min; replaced by "No live data · last update …" at 10 min | User choice. BART times quickly become wrong, so very old data is hidden rather than shown as current. |
 | 2026-12-07 | Fit-to-screen is **scale, then wrap, then trim**: type grows to fill the screen down to a floor (destination ≈ 24 px at 1180); only names too wide at the floor wrap (≤ 2 lines); rows are trimmed only at the floor | User choice after QA found real long names removing rows that would have fit. |
 | 2026-12-07 | Bike icon moved from Phase 2 to Phase 6 (optional, off by default) | The flag is true for nearly every train, so it's clutter without information. |
+| 2026-12-07 | Settings open with a 1.5 s **long-press anywhere on screen** (still finger, single pointer) | User choice. It also works in error states ("Unknown station", "Can't reach the board server"), when settings are needed most. |
+| 2026-12-07 | Settings **apply and save on every tap**; Done and the 60 s auto-close only close the sheet | User choice. Nothing is ever half-applied or lost. |
+| 2026-12-07 | Settings live in `localStorage` and in `data/settings.json` on the server (git-ignored). At startup: local empty → adopt the server copy; local pending → push it; server `savedAt` newer → adopt it. Only server-assigned `savedAt` values are compared | A cleared Safari cache or a new device still gets the station, and a wrong iPad clock can't make an old setting win. |
+| 2026-12-07 | One settings PUT at a time; changes made meanwhile go in one follow-up PUT. A 4xx reverts to the last copy the server accepted | Prevents the server writing taps out of order, and a rejected (e.g. unknown) station from sticking on the iPad. |
+| 2026-12-07 | URL overrides (`station`, `platform`, `dir`, `times`) apply for one page load and are never saved. A panel tap saves what's shown plus the change, then drops the query string | The board never jumps to a different station when you change something. |
+| 2026-12-07 | `--mock` keeps settings in memory | `npm run mock` and the UI tests never touch the real settings file. |
 | 2026-12-07 | Data age is computed as `(serverTime − updatedAt) + (now − receivedAt)` | Correct even when the iPad clock is off. |
 
 ## BART API notes (observed 2026-12-07)

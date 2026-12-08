@@ -34,9 +34,9 @@ full-screen on an iPad Air (iOS 27, landscape) locked in Guided Access. The full
 
 ## Layout
 
-- `server/`: Express app (`app.js` builds the app, `index.js` starts it) and the BART client
+- `server/`: Express app (`app.js` builds the app, `index.js` starts it), the BART client, and the settings store (`data/settings.json`, git-ignored, created on first save; `--mock` keeps settings in memory)
 - `public/`: the board page, served as-is
-- `tests/server/`, `tests/public/` (unit tests for pure `public/` modules), `tests/ui/`, `tests/fixtures/` (real BART responses; `etd-empty.json` is hand-made)
+- `tests/server/`, `tests/public/` (unit tests for pure `public/` modules), `tests/ui/` (`helpers.js` holds the shared fixtures, including the per-test `/api/settings` stub), `tests/fixtures/` (real BART responses; `etd-empty.json` is hand-made)
 - `docs/`: PLAN, DECISIONS, phase plans
 
 ## Agents and skills

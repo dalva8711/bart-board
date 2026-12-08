@@ -13,6 +13,16 @@
   --warn: #ffb020;
   --error: #ff5c5c;
 
+  /* Settings sheet */
+  --sheet-bg: var(--surface);
+  --sheet-backdrop: var(--bg);
+  --control-bg: #1a1f27;
+  --control-text: var(--text);
+  --control-on-bg: var(--text);
+  --control-on-text: var(--bg);
+  --placeholder: #8a939e; /* 5.3:1 on --control-bg */
+  --focus: #6cb4ff;
+
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
   --pad: clamp(16px, 2vw, 36px);
   --dim-opacity: 0.45;
@@ -38,9 +48,10 @@ body {
   cursor: default;
 }
 
-h1, h2, p, ol { margin: 0; padding: 0; }
+h1, h2, h3, p, ol { margin: 0; padding: 0; }
 
 #app {
+  touch-action: none; /* no pan/zoom gesture can steal the settings long-press */
   height: 100vh;
   height: 100dvh;
   display: grid;
@@ -258,4 +269,197 @@ body:is([data-state="board"], [data-state="empty"], [data-state="nodata"]) #stat
 @media (orientation: portrait) {
   #app { display: none; }
   #rotate { display: grid; }
+}
+
+/* ---------- Settings sheet (hidden long-press, see panel.js) ---------- */
+
+#settings {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  border: 0;
+  padding:
+    max(var(--pad), env(safe-area-inset-top))
+    max(var(--pad), env(safe-area-inset-right))
+    max(var(--pad), env(safe-area-inset-bottom))
+    max(var(--pad), env(safe-area-inset-left));
+  background: var(--sheet-bg);
+  color: var(--text);
+  overflow: hidden;
+  overscroll-behavior: contain;
+  font-size: clamp(1.25rem, 1.9vw, 1.6rem);
+}
+
+#settings::backdrop { background: var(--sheet-backdrop); }
+
+#settings:not([open]) { display: none; }
+
+.sheet {
+  height: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  column-gap: clamp(20px, 3vw, 48px);
+  min-height: 0;
+}
+
+.sheet-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6em;
+  min-height: 0;
+  overflow-y: auto;
+  touch-action: pan-y;
+}
+
+#settings-title {
+  font-size: 1.6em;
+  font-weight: 700;
+  outline: none;
+  margin-bottom: 0.2em;
+}
+
+.sheet-controls h3 {
+  font-size: 0.8em;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  margin-top: 0.6em;
+}
+
+.segmented {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+#settings button {
+  font: inherit;
+  color: var(--control-text);
+  background: var(--control-bg);
+  border: 0;
+  border-radius: 12px;
+  min-height: 56px;
+  padding: 0 0.9em;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+#settings :is(.filter-option, .times-option) { font-weight: 600; }
+
+/* Filter: All / North / South on the first row, Platform buttons below at the same width. */
+#settings-filter {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+#settings .filter-option { padding: 0 0.3em; min-width: 0; }
+
+#settings .times-option { flex: 1 0 auto; }
+#settings .times-option { min-width: 4em; }
+
+#settings :is(.filter-option, .times-option)[aria-pressed="true"] {
+  background: var(--control-on-bg);
+  color: var(--control-on-text);
+}
+
+#settings-done {
+  margin-top: auto;
+  font-weight: 700;
+  min-height: 64px;
+}
+
+#settings :focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+#settings #settings-title { outline: none; } /* focused on open only so the keyboard stays down */
+
+.sheet-stations {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+  position: relative;
+}
+
+#settings-search {
+  font: inherit;
+  font-size: max(1rem, 1em); /* 16 px or more, so iOS doesn't zoom on focus */
+  min-height: 56px;
+  padding: 0 0.8em;
+  color: var(--text);
+  background: var(--control-bg);
+  border: 0;
+  border-radius: 12px;
+  -webkit-appearance: none;
+  appearance: none;
+  -webkit-user-select: text;
+  user-select: text;
+  outline: none;
+}
+
+#settings-search:focus { box-shadow: inset 0 0 0 3px var(--focus); }
+#settings-search::placeholder { color: var(--placeholder); opacity: 1; }
+
+#settings-stations {
+  position: relative; /* offsetParent for scrollToCurrent */
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  -webkit-overflow-scrolling: touch;
+  display: flex;
+  flex-direction: column;
+}
+
+#settings .station-option {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 1em;
+  text-align: left;
+  flex: none;
+  min-height: 56px;
+  padding: 0.35em 0.8em;
+  background: transparent;
+  border-radius: 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+#settings .station-option[hidden] { display: none; }
+
+.station-name { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
+.station-city { color: var(--text-muted); font-size: 0.8em; white-space: nowrap; flex: none; }
+
+#settings .station-option[aria-current="true"] {
+  background: var(--control-on-bg);
+  color: var(--control-on-text);
+  border-radius: 12px;
+}
+#settings .station-option[aria-current="true"] .station-city { color: inherit; opacity: 0.7; }
+
+#settings-stations-box {
+  position: absolute;
+  inset: calc(56px + 12px) 0 auto 0;
+  padding: 1em 0.8em;
+  color: var(--text-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.8em;
+}
+#settings-stations-box[hidden],
+#settings-stations-retry[hidden] { display: none; }
+#settings-stations-retry { font-weight: 600; }
+
+/* The sheet is landscape-only too; the rotate message covers portrait. */
+@media (orientation: portrait) {
+  #settings[open] { display: none; }
 }

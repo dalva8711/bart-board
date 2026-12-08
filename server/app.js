@@ -5,11 +5,14 @@ import { fileURLToPath } from 'node:url';
 import { createCache } from './cache.js';
 import { normalizeEtd, normalizeStations } from './normalize.js';
 import { liveSource, mockSource } from './sources.js';
+import { validateSettings } from './settings.js';
+import { createMemoryStore, createSettingsStore } from './settings-store.js';
 
 const rootDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
 const defaultFixturesDir = path.join(rootDir, 'tests', 'fixtures');
 const snapshotPath = path.join(rootDir, 'server', 'data', 'stations.json');
+const defaultSettingsFile = path.join(rootDir, 'data', 'settings.json');
 
 const ETD_TTL_MS = 20_000;
 const STATIONS_TTL_MS = 24 * 60 * 60 * 1000;
@@ -24,10 +27,22 @@ const ABBR_RE = /^[A-Za-z0-9]{4}$/;
  *   apiKey?: string,
  *   now?: () => number,
  *   fixturesDir?: string,
- * }} options  `source` and `now` exist so tests can inject fakes.
+ *   settingsStore?: { read(): Promise<object>, write(settings: object): Promise<object> },
+ *   settingsFile?: string,
+ * }} options  `source` and `now` exist so tests can inject fakes. Without `settingsStore`, mock mode
+ *   keeps settings in memory and live mode uses the file store at `settingsFile` (default data/settings.json).
  */
-export function createApp({ mock = false, source, apiKey, now = Date.now, fixturesDir = defaultFixturesDir } = {}) {
+export function createApp({
+  mock = false,
+  source,
+  apiKey,
+  now = Date.now,
+  fixturesDir = defaultFixturesDir,
+  settingsStore,
+  settingsFile = defaultSettingsFile,
+} = {}) {
   const upstream = source ?? (mock ? mockSource(fixturesDir) : liveSource({ apiKey }));
+  const store = settingsStore ?? (mock ? createMemoryStore({ now }) : createSettingsStore({ file: settingsFile, now }));
   const health = { lastSuccessAt: null, lastErrorAt: null, lastError: null };
 
   // Records upstream outcome for /api/health. Only short codes are kept, never messages or URLs.
@@ -89,16 +104,45 @@ export function createApp({ mock = false, source, apiKey, now = Date.now, fixtur
     });
   });
 
+  async function stationAbbrs() {
+    const { stations } = await getStations();
+    return new Set(stations.map((s) => s.abbr));
+  }
+
+  app.get('/api/settings', async (req, res) => {
+    const { settings, savedAt } = await store.read();
+    // A stored copy that no longer validates (hand-edited, station removed) is treated as absent.
+    const checked = settings === null ? { ok: false } : validateSettings(settings, await stationAbbrs());
+    if (!checked.ok) return res.json({ settings: null, savedAt: null });
+    res.json({ settings: checked.settings, savedAt });
+  });
+
+  app.put('/api/settings', express.json({ limit: '2kb' }), async (req, res) => {
+    const checked = validateSettings(req.body, await stationAbbrs());
+    if (!checked.ok) return res.status(400).json({ error: 'invalid_settings' });
+    const { settings, savedAt } = await store.write(checked.settings);
+    res.json({ settings, savedAt });
+  });
+
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
 
   app.use(express.static(path.join(rootDir, 'public')));
 
-  // Express 5 forwards rejected async handlers here. Log only the error name, never details.
+  // Express 5 forwards rejected async handlers here. Log only the error name, never details
+  // (body-parser errors carry the raw body, so it must never be logged).
   app.use((err, req, res, next) => {
     console.error(`request failed: ${err?.name ?? 'Error'}`);
     if (res.headersSent) return next(err);
+    if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_request' });
+    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'too_large' });
+    const status = err?.status ?? err?.statusCode;
+    if (Number.isInteger(status) && status >= 400 && status < 500) {
+      // Keep the real 4xx status (e.g. 415 charset.unsupported) but a generic body.
+      if (status === 413) return res.status(413).json({ error: 'too_large' });
+      return res.status(status).json({ error: status === 415 ? 'unsupported' : 'bad_request' });
+    }
     res.status(500).json({ error: 'internal' });
   });
 

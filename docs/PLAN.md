@@ -230,15 +230,15 @@ shows the stale/offline indicator within one poll; zero console errors.
 
 **Owner:** `board-ui` (+ `bart-backend` if server-side settings are used)
 
-- [ ] **Hidden settings entry**: long-press (~1.5 s) anywhere on the header (or a 3-finger tap). Nothing visible on the board indicates it. Guided Access still allows touch, so this works while locked.
-- [ ] Settings panel (full-screen sheet, big touch targets):
+- [x] **Hidden settings entry**: long-press (~1.5 s) anywhere on the header (or a 3-finger tap). Nothing visible on the board indicates it. Guided Access still allows touch, so this works while locked. *(Long-press works anywhere on screen, so it also works in error states. User choice.)*
+- [x] Settings panel (full-screen sheet, big touch targets):
   - Station picker — searchable list from `/api/stations`.
   - Optional filter: one platform / one direction only.
   - Number of departures per destination (2 or 3).
-  - Theme settings (wired up in Phase 4).
-  - "Done" closes the panel; auto-closes after 60 s of inactivity so the board never stays stuck on settings.
-- [ ] Persist settings in `localStorage` **and** mirror them to the server (`GET/PUT /api/settings`, saved to a small JSON file) so a cleared Safari cache or a reboot doesn't lose the station. Server copy wins on first load if local is empty.
-- [ ] URL params override settings (handy for testing and bookmarks).
+  - Theme settings (wired up in Phase 4). *(The section is added in Phase 4; no placeholder now.)*
+  - "Done" closes the panel; auto-closes after 60 s of inactivity so the board never stays stuck on settings. *(Changes apply and save on every tap.)*
+- [x] Persist settings in `localStorage` **and** mirror them to the server (`GET/PUT /api/settings`, saved to a small JSON file) so a cleared Safari cache or a reboot doesn't lose the station. Server copy wins on first load if local is empty. *(`data/settings.json`; a newer server copy also wins.)*
+- [x] URL params override settings (handy for testing and bookmarks).
 
 **Acceptance:** Playwright MCP long-presses header → panel opens; choose a different station → board
 switches within one poll; reload page → selection persists; panel auto-closes after timeout.

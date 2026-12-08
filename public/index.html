@@ -20,5 +20,32 @@
     <footer id="status" data-freshness="fresh"></footer>
   </div>
   <p id="rotate">Rotate the iPad to landscape</p>
+  <dialog id="settings" aria-labelledby="settings-title"></dialog>
+  <!-- Settings sheet contents; panel.js clones them into #settings on first open, so the
+       board's DOM holds no controls until then. -->
+  <template id="settings-template">
+    <div class="sheet">
+      <div class="sheet-controls">
+        <h2 id="settings-title" tabindex="-1" autofocus>Settings</h2>
+        <h3 id="settings-filter-label">Show</h3>
+        <div id="settings-filter" class="segmented" role="group" aria-labelledby="settings-filter-label"></div>
+        <h3 id="settings-times-label">Times per row</h3>
+        <div id="settings-times" class="segmented" role="group" aria-labelledby="settings-times-label">
+          <button type="button" class="times-option" data-times="2" aria-pressed="false">2</button>
+          <button type="button" class="times-option" data-times="3" aria-pressed="true">3</button>
+        </div>
+        <button type="button" id="settings-done">Done</button>
+      </div>
+      <div class="sheet-stations">
+        <input id="settings-search" type="search" placeholder="Search stations" aria-label="Search stations"
+               autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="done">
+        <div id="settings-stations" role="listbox" aria-label="Stations"></div>
+        <div id="settings-stations-box" hidden>
+          <p id="settings-stations-status" role="status"></p>
+          <button type="button" id="settings-stations-retry" hidden>Try again</button>
+        </div>
+      </div>
+    </div>
+  </template>
 </body>
 </html>

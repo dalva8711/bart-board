@@ -106,3 +106,19 @@ export function formatClock(date) {
   if (Number.isNaN(d.getTime())) return '';
   return clockFmt.format(d).replace(/\s/g, ' ');
 }
+
+/**
+ * Keeps only the platforms the settings ask for. `platform` matches the platform number,
+ * `direction` must be one of the platform's `directions`; null means no restriction. Both set
+ * means both must match.
+ * @param {object[]} platforms from /api/departures
+ * @param {{ platform?: number|null, direction?: string|null }} filter
+ */
+export function filterPlatforms(platforms, { platform = null, direction = null } = {}) {
+  if (!Array.isArray(platforms)) return [];
+  return platforms.filter((p) => {
+    if (platform != null && p?.platform !== platform) return false;
+    if (direction != null && !(Array.isArray(p?.directions) && p.directions.includes(direction))) return false;
+    return true;
+  });
+}
