@@ -97,6 +97,8 @@ html, body {
   height: 100%;
   margin: 0;
   overflow: hidden;
+  overscroll-behavior: none; /* no rubber-band bounce in the kiosk */
+  touch-action: none; /* no pan/pinch/double-tap zoom; the sheet's scroll areas opt back in with pan-y */
 }
 
 body {
@@ -126,6 +128,9 @@ h1, h2, h3, p, ol { margin: 0; padding: 0; }
     max(calc(var(--pad) * 0.6), env(safe-area-inset-bottom))
     max(var(--pad), env(safe-area-inset-left));
   row-gap: clamp(10px, 1.6vw, 24px);
+  /* Anti-burn-in pixel shift (board.js, ±2 px every 3 min). No transition: it just steps.
+     The ≥ 16 px safe-area padding absorbs it, and nothing inside #app is position: fixed. */
+  transform: translate(var(--shift-x, 0px), var(--shift-y, 0px));
 }
 
 /* ---------- Header ---------- */

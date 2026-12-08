@@ -33,6 +33,14 @@
 | 2026-12-08 | Schedule times use −/+ buttons in **30-minute steps** | User choice. Big targets, and no native picker popping up inside Guided Access. |
 | 2026-12-08 | A small classic `theme-boot.js` in `<head>` paints the last theme before first load (flipped if its next change has passed) | No dark flash when a light-theme board reloads. |
 | 2026-12-08 | Request timeouts use a plain `setTimeout` that aborts the request's own `AbortController`, not `AbortSignal.timeout`/`any` | QA found the combined signal could be lost under load in WebKit, which stopped polling for good (~14 of 50 stress runs). |
+| 2026-12-08 | `/api/health` sends a **`build`** id: a 12-hex sha256 of every file in `public/`, computed when the server starts. Static files are sent with `Cache-Control: no-cache` | `version` in package.json doesn't change for a CSS edit. After a deploy and restart, the board sees a new build and reloads, and revalidation means it gets the new files. |
+| 2026-12-08 | The board checks `/api/health` every 5 min and when the server is reachable again after being offline. A new `build` → reload | Deploy without touching the iPad. |
+| 2026-12-08 | **Reload only right after a successful `/api/health`** (new build or nightly). Otherwise wait for the next check | Safari's "cannot connect" page can't recover by itself, so a reload while the server is down would leave the kiosk blank. |
+| 2026-12-08 | Nightly reload at **03:30 Pacific**, only after ≥ 1 h uptime | Clears memory build-up and picks up stale settings. The uptime guard prevents a reload loop. |
+| 2026-12-08 | When **our server** is unreachable, polling backs off 2 s, 4 s, 8 s, 15 s, 30 s, then 60 s (±10 % jitter). `online`/visible retry at once. BART-down keeps 15 s | Quick recovery from a restart without hammering a dead server. The server cache already protects BART. |
+| 2026-12-08 | Screen Wake Lock is a best-effort extra (silent if it fails). Auto-Lock "Never" + Guided Access is the real keep-awake (`docs/IPAD-SETUP.md`) | WebKit can refuse or drop the lock. |
+| 2026-12-08 | Burn-in care: `#app` moves through a 9-step cycle within ±2 px, one step every 3 min, always on | Invisible from across the room. The padding is ≥ 16 px, so nothing clips. |
+| 2026-12-08 | Real-iPad check deferred until the Windows host is set up | User request: finish the code first. Checklist in `docs/IPAD-SETUP.md`. |
 
 ## BART API notes (observed 2026-12-07)
 

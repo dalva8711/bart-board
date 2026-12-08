@@ -4,6 +4,7 @@ import { buildRows, filterPlatforms, formatTime, dataAgeMs, freshness, formatAge
 import { DEFAULTS, parseUrlOverrides, loadLocal, saveLocal, resolveStartup, effective, validate } from './settings.js';
 import { initPanel } from './panel.js';
 import { resolveTheme, FALLBACK_COORDS } from './theme.js';
+import { backoffDelay, isNightlyReloadDue, pixelShift, PIXEL_STEP_MS, HEALTH_MS, HEALTH_TIMEOUT_MS } from './kiosk.js';
 
 const POLL_MS = 15_000;
 const FETCH_TIMEOUT_MS = 12_000;
@@ -53,6 +54,7 @@ const state = {
   pollDue: false,
   timer: 0,
   lastStart: -Infinity, // client clock when the last request started
+  offlineAttempts: 0, // consecutive 'offline' results; drives the reconnect backoff
   view: 'loading',
   renderedPayload: null,
 };
@@ -64,6 +66,8 @@ const state = {
 // and if one is somehow still running, the due poll runs right after it finishes.
 // A station switch aborts the request in flight and bumps state.generation; a request that
 // started for an older generation changes nothing when it finishes (the abort is not a failure).
+// While our server is unreachable ('offline') the next poll follows backoffDelay instead
+// (2 s … 60 s); any other result goes back to the steady 15 s. 'upstream' keeps 15 s.
 async function poll() {
   if (state.stopped) return;
   if (state.inFlight) {
@@ -81,6 +85,15 @@ async function poll() {
   if (gen !== state.generation) return; // switched meanwhile: switchStation already reset the flags
   state.controller = null;
   state.inFlight = false;
+  const wasOffline = state.offlineAttempts > 0;
+  if (result.kind === 'offline') {
+    clearTimeout(state.timer);
+    state.timer = setTimeout(poll, backoffDelay(state.offlineAttempts));
+    state.offlineAttempts++;
+  } else {
+    state.offlineAttempts = 0;
+    if (wasOffline) checkHealth(); // reachable again: maybe a deploy restarted the server
+  }
   if (result.kind === 'ok') {
     state.payload = result.payload;
     state.receivedAt = Date.now();
@@ -183,6 +196,7 @@ function switchStation(abbr) {
     inFlight: false,
     pollDue: false,
     lastStart: -Infinity,
+    offlineAttempts: 0,
     renderedPayload: null,
   });
   fullRows = null;
@@ -198,10 +212,17 @@ function switchStation(abbr) {
   poll();
 }
 
-// Coming back into view: poll now only if a poll is overdue; otherwise keep the timer.
+// Coming back into view: poll now if a poll is overdue or our server was unreachable;
+// otherwise keep the timer.
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState !== 'visible' || state.inFlight || state.stopped) return;
-  if (Date.now() - state.lastStart >= POLL_MS) poll();
+  if (state.outcome === 'offline' || Date.now() - state.lastStart >= POLL_MS) poll();
+});
+
+// The network came back: retry right away instead of waiting out the backoff.
+window.addEventListener('online', () => {
+  if (state.inFlight || state.stopped || state.outcome !== 'offline') return;
+  poll();
 });
 
 // ---------- Theme ----------
@@ -753,6 +774,151 @@ function retrySettings() {
 }
 setInterval(retrySettings, SETTINGS_RETRY_MS);
 
+// ---------- Kiosk: self-healing reloads, wake lock, pixel shift, gestures ----------
+// See docs/phases/PHASE-5.md. Every reload happens only right after a successful /api/health,
+// so the iPad never reloads into Safari's "cannot connect" page.
+
+const loadedAt = Date.now();
+const NIGHTLY_RETRY_MS = 60_000;
+const RELOAD_STUCK_MS = 30_000; // a location.reload() that did nothing by then is retried
+const kiosk = {
+  bootBuild: null, // first `build` seen from /api/health (memory only, never stored)
+  checking: false, // a health check is in flight
+  reloading: false, // reloadIfSafe's health fetch is in flight
+  reloadCalled: false, // location.reload() was called; paused until RELOAD_STUCK_MS passes
+  recheck: false, // a check was asked for while one was in flight: run it again afterwards
+  bootUnknown: false, // the first check failed, so bootBuild may not be the build this page loaded from
+  lastNightlyTry: -Infinity,
+};
+
+/** GET /api/health (no-store, 5 s timeout). @returns {Promise<object|null>} the body if res.ok, else null. */
+async function fetchHealth() {
+  const controller = new AbortController();
+  const cancelTimeout = armTimeout(controller, HEALTH_TIMEOUT_MS);
+  try {
+    const res = await fetch('/api/health', {
+      cache: 'no-store',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    try {
+      return (await res.json()) ?? {};
+    } catch (err) {
+      return isAbort(err) ? null : {}; // answered OK but unreadable: still reachable
+    }
+  } catch {
+    return null;
+  } finally {
+    cancelTimeout();
+  }
+}
+
+/** Reloads only if /api/health answers OK right now; otherwise does nothing (the next trigger retries). */
+async function reloadIfSafe() {
+  if (kiosk.reloading || kiosk.reloadCalled) return;
+  kiosk.reloading = true;
+  try {
+    const health = await fetchHealth();
+    if (health === null) return;
+    kiosk.reloadCalled = true;
+    // If the reload is ignored or deferred, try again later instead of stopping self-healing for good.
+    setTimeout(() => { kiosk.reloadCalled = false; }, RELOAD_STUCK_MS);
+    location.reload();
+  } finally {
+    kiosk.reloading = false;
+  }
+}
+
+/** Every HEALTH_MS and after offline → reachable: a new `build` means a deploy, so reload. */
+async function checkHealth() {
+  if (kiosk.reloadCalled) return;
+  if (kiosk.checking) {
+    kiosk.recheck = true; // e.g. the reconnect check while a doomed periodic one is in flight
+    return;
+  }
+  kiosk.checking = true;
+  try {
+    const health = await fetchHealth();
+    const build = typeof health?.build === 'string' && health.build ? health.build : null;
+    if (!build) {
+      // Unreachable at startup: the next build seen may already be a newer deploy.
+      if (health === null && kiosk.bootBuild === null) kiosk.bootUnknown = true;
+      return; // no build field (older server) or unreachable: nothing to do
+    }
+    if (kiosk.bootBuild === null) {
+      kiosk.bootBuild = build;
+      // The startup check failed, so this page may be older than `build`: reload once to be sure.
+      // reloadIfSafe needs a good health answer, and the next load's first check normally succeeds.
+      if (kiosk.bootUnknown) reloadIfSafe();
+    } else if (build !== kiosk.bootBuild) reloadIfSafe();
+  } finally {
+    kiosk.checking = false;
+    if (kiosk.recheck) {
+      kiosk.recheck = false;
+      checkHealth();
+    }
+  }
+}
+
+/** From the 1 s tick: the nightly 03:30 Pacific reload, retried at most once a minute. */
+function checkNightly() {
+  if (kiosk.reloading || kiosk.reloadCalled) return;
+  const now = Date.now();
+  if (now - kiosk.lastNightlyTry < NIGHTLY_RETRY_MS) return;
+  if (!isNightlyReloadDue({ loadedAt, now })) return;
+  kiosk.lastNightlyTry = now;
+  reloadIfSafe();
+}
+
+// Wake lock: best effort, silent. The real keep-awake is Auto-Lock: Never (docs/IPAD-SETUP.md).
+let wakeLock = null;
+let wakeLockPending = false;
+let wakeLockReleases = 0; // consecutive quick releases → back off the re-request
+async function requestWakeLock() {
+  if (wakeLock || wakeLockPending || document.visibilityState !== 'visible') return;
+  if (typeof navigator.wakeLock?.request !== 'function') return;
+  wakeLockPending = true;
+  try {
+    const lock = await navigator.wakeLock.request('screen');
+    const grantedAt = Date.now();
+    wakeLock = lock;
+    lock.addEventListener?.('release', () => {
+      if (wakeLock === lock) wakeLock = null;
+      // A lock dropped right away (e.g. Low Power Mode) backs off 1 s, 2 s, 4 s … up to 10 min.
+      wakeLockReleases = Date.now() - grantedAt < 60_000 ? wakeLockReleases + 1 : 0;
+      setTimeout(requestWakeLock, Math.min(1_000 * 2 ** wakeLockReleases, 600_000)); // only while visible
+    });
+  } catch {
+    // unsupported, denied or needs a gesture: the first pointerdown tries again
+  } finally {
+    wakeLockPending = false;
+  }
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') requestWakeLock();
+});
+// Kept until a lock is held, in case WebKit wants a user gesture.
+document.addEventListener('pointerdown', () => { if (!wakeLock) requestWakeLock(); }, { passive: true });
+
+// Anti-burn-in: #app moves through a fixed ±2 px cycle, one step every 3 min, no transition.
+let shiftStep = 0;
+function applyShift() {
+  const { x, y } = pixelShift(shiftStep);
+  app.style.setProperty('--shift-x', `${x}px`);
+  app.style.setProperty('--shift-y', `${y}px`);
+}
+setInterval(() => {
+  shiftStep++;
+  applyShift();
+}, PIXEL_STEP_MS);
+
+// No pinch-zoom (WebKit gesture events) or double-tap zoom; the long-press is untouched.
+for (const type of ['gesturestart', 'gesturechange']) {
+  document.addEventListener(type, (e) => e.preventDefault(), { passive: false });
+}
+document.addEventListener('dblclick', (e) => e.preventDefault(), { passive: false });
+
 // ---------- Start ----------
 
 const panel = initPanel({
@@ -768,6 +934,13 @@ const panel = initPanel({
 });
 
 // Render from local/URL settings right away; the server sync runs alongside the first poll.
-setInterval(update, TICK_MS);
+setInterval(() => {
+  update();
+  checkNightly();
+}, TICK_MS);
 switchStation(state.station);
 syncSettings();
+applyShift();
+requestWakeLock();
+checkHealth();
+setInterval(checkHealth, HEALTH_MS);

@@ -210,8 +210,9 @@ test.describe('freshness', () => {
     await expect.poll(() => held.length).toBe(1);
     for (let i = 0; i < 12; i++) await page.clock.runFor(1000);
     await expect(page.locator('#status')).toHaveAttribute('data-freshness', 'offline');
-    // The next poll (15 s after the previous one started) is a fresh request, not an overlapping one.
-    await page.clock.runFor(4000);
+    // The 12 s timeout counts as offline (Phase 5), so the next poll is a fresh request about 2 s
+    // later (backoff attempt 0, ±10 %), never an overlapping one.
+    await page.clock.runFor(2300);
     await expect.poll(() => held.length).toBe(2);
     await page.unrouteAll({ behavior: 'ignoreErrors' });
   });
@@ -257,7 +258,8 @@ test.describe('freshness', () => {
     await expect(page.locator('#status')).toHaveAttribute('data-freshness', 'offline');
 
     await page.unroute(API);
-    await advance(page, api, POLL_MS);
+    // Phase 5: after 10 min offline the reconnect backoff is at its 60 s (±10 %) cap.
+    await advance(page, api, 66_000);
     await expect(page.locator('body')).toHaveAttribute('data-state', 'board');
     await expect(page.locator('#board')).not.toHaveClass(/is-dim/);
     await expect(page.locator('#status')).toHaveAttribute('data-freshness', 'fresh');

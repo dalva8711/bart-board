@@ -1,6 +1,7 @@
 import express from 'express';
 import path from 'node:path';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createCache } from './cache.js';
 import { normalizeEtd, normalizeStations } from './normalize.js';
@@ -10,6 +11,7 @@ import { createMemoryStore, createSettingsStore } from './settings-store.js';
 
 const rootDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const { version } = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const defaultPublicDir = path.join(rootDir, 'public');
 const defaultFixturesDir = path.join(rootDir, 'tests', 'fixtures');
 const snapshotPath = path.join(rootDir, 'server', 'data', 'stations.json');
 const defaultSettingsFile = path.join(rootDir, 'data', 'settings.json');
@@ -18,6 +20,33 @@ const ETD_TTL_MS = 20_000;
 const STATIONS_TTL_MS = 24 * 60 * 60 * 1000;
 const STATIONS_RETRY_MS = 60_000;
 const ABBR_RE = /^[A-Za-z0-9]{4}$/;
+
+/**
+ * Build id for /api/health (Phase 5): the first 12 hex chars of a sha256 over every file under
+ * `dir` (sorted, '/'-separated relative paths + bytes), so it is the same on Windows and macOS.
+ * Any deployed change to public/ changes it, and the board reloads itself.
+ */
+const JUNK_RE = /^(thumbs\.db|desktop\.ini)$|~$|\.(swp|swo|tmp|bak)$/i;
+
+export function computeBuild(dir) {
+  let files;
+  try {
+    files = readdirSync(dir, { recursive: true, withFileTypes: true })
+      .filter((d) => d.isFile())
+      .map((d) => path.relative(dir, path.join(d.parentPath, d.name)).split(path.sep).join('/'))
+      // Dotfiles are never served; OS junk (Thumbs.db, desktop.ini, editor backups) must not fake a deploy.
+      .filter((rel) => !rel.split('/').some((part) => part.startsWith('.') || JUNK_RE.test(part)))
+      .sort();
+  } catch {
+    return 'unknown'; // unreadable public dir: express.static reports it per request instead
+  }
+  const hash = createHash('sha256');
+  for (const rel of files) {
+    hash.update(rel).update('\0');
+    hash.update(readFileSync(path.join(dir, ...rel.split('/')))).update('\0');
+  }
+  return hash.digest('hex').slice(0, 12);
+}
 
 /**
  * Builds the Express app. Kept separate from index.js so tests can start it on a random port.
@@ -29,6 +58,7 @@ const ABBR_RE = /^[A-Za-z0-9]{4}$/;
  *   fixturesDir?: string,
  *   settingsStore?: { read(): Promise<object>, write(settings: object): Promise<object> },
  *   settingsFile?: string,
+ *   publicDir?: string,
  * }} options  `source` and `now` exist so tests can inject fakes. Without `settingsStore`, mock mode
  *   keeps settings in memory and live mode uses the file store at `settingsFile` (default data/settings.json).
  */
@@ -40,7 +70,9 @@ export function createApp({
   fixturesDir = defaultFixturesDir,
   settingsStore,
   settingsFile = defaultSettingsFile,
+  publicDir = defaultPublicDir,
 } = {}) {
+  const build = computeBuild(publicDir);
   const upstream = source ?? (mock ? mockSource(fixturesDir) : liveSource({ apiKey }));
   const store = settingsStore ?? (mock ? createMemoryStore({ now }) : createSettingsStore({ file: settingsFile, now }));
   const health = { lastSuccessAt: null, lastErrorAt: null, lastError: null };
@@ -76,7 +108,7 @@ export function createApp({
   app.disable('x-powered-by');
 
   app.get('/api/health', (req, res) => {
-    res.json({ ok: true, version, mock, time: new Date(now()).toISOString(), upstream: { ...health } });
+    res.json({ ok: true, version, build, mock, time: new Date(now()).toISOString(), upstream: { ...health } });
   });
 
   app.get('/api/stations', async (req, res) => {
@@ -130,7 +162,8 @@ export function createApp({
     res.status(404).json({ error: 'not_found' });
   });
 
-  app.use(express.static(path.join(rootDir, 'public')));
+  // no-cache: Safari always revalidates (ETag) so a reload picks up a deploy, module imports included.
+  app.use(express.static(publicDir, { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
 
   // Express 5 forwards rejected async handlers here. Log only the error name, never details
   // (body-parser errors carry the raw body, so it must never be logged).

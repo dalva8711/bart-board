@@ -266,15 +266,15 @@ screenshots of every viewport × theme.
 
 **Owner:** `board-ui` · **Verified by:** `qa-playwright` + a real-iPad check
 
-- [ ] Home Screen web-app mode: `apple-mobile-web-app-capable`, status-bar style, app icon, `manifest.json` → full-screen with no Safari UI.
-- [ ] Disable accidental interactions: no text selection, no pinch-zoom, no pull-to-refresh/bounce, no double-tap zoom.
-- [ ] Keep-awake: document using iPad Settings (Auto-Lock "Never" / Guided Access time limits); also request a Screen Wake Lock (supported on iOS 27) and request it again when the page becomes visible.
-- [ ] Self-healing:
+- [x] Home Screen web-app mode: `apple-mobile-web-app-capable`, status-bar style, app icon, `manifest.json` → full-screen with no Safari UI.
+- [x] Disable accidental interactions: no text selection, no pinch-zoom, no pull-to-refresh/bounce, no double-tap zoom.
+- [x] Keep-awake: document using iPad Settings (Auto-Lock "Never" / Guided Access time limits); also request a Screen Wake Lock (supported on iOS 27) and request it again when the page becomes visible.
+- [x] Self-healing:
   - Reconnect loop with backoff when the server is unreachable; keep showing last data + offline badge.
   - Auto full-reload once a night (e.g. 03:30) to clear any memory build-up and pick up new frontend versions.
   - Server sends an app version in `/api/health`; client reloads itself when it changes (deploy without touching the iPad).
-- [ ] Burn-in/ghosting care: a tiny periodic pixel shift of the layout (invisible to viewers).
-- [ ] Verify on the **actual iPad** in Guided Access for a few hours; note issues in `docs/DECISIONS.md`.
+- [x] Burn-in/ghosting care: a tiny periodic pixel shift of the layout (invisible to viewers).
+- [ ] Verify on the **actual iPad** in Guided Access for a few hours; note issues in `docs/DECISIONS.md`. *(deferred until the Windows host is set up; checklist in `docs/IPAD-SETUP.md`)*
 
 **Acceptance:** app runs overnight on the iPad without going blank; stopping and restarting the
 server recovers on its own; deploying a CSS change shows up on the iPad without touching it.
