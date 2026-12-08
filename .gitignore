@@ -1,0 +1,8 @@
+node_modules/
+.env
+test-results/
+playwright-report/
+screenshots/
+.playwright-mcp/
+.DS_Store
+.claude/settings.local.json

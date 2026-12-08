@@ -1,0 +1,43 @@
+---
+name: bart-api
+description: Reference for the BART legacy API used by the board — endpoints, parameters, raw response shapes, quirks, fixtures, and polling etiquette. Use whenever writing or debugging code that calls or parses BART data.
+---
+
+# BART API reference
+
+Base URL: `https://api.bart.gov/api/` — always add `&key=<BART_API_KEY>&json=y`.
+Key lives in `.env` (`BART_API_KEY`). Currently BART's public test key. Never log it or send it to the browser.
+
+## Endpoints we use
+| Purpose | Request | Notes |
+|---------|---------|-------|
+| Real-time departures | `etd.aspx?cmd=etd&orig=EMBR` | Optional `&plat=1..4` or `&dir=n\|s`. `orig=ALL` exists — don't use it. |
+| Station list | `stn.aspx?cmd=stns` | 50 stations. Cache 24h. Has `gtfs_latitude`/`gtfs_longitude` (for sunrise/sunset). |
+| Service advisories | `bsa.aspx?cmd=bsa` | Phase 6. |
+| Elevator status | `bsa.aspx?cmd=elev` | Optional, Phase 6. |
+
+## Raw `etd` shape (see `tests/fixtures/etd-embr.json`)
+```
+root.date "12/07/2026", root.time "09:05:03 PM PST"
+root.station[0] = { name, abbr, etd: [
+  { destination: "Antioch", abbreviation: "ANTC", limited: "0",
+    estimate: [ { minutes: "2" | "Leaving", platform: "2", direction: "North"|"South",
+                  length: "9", color: "YELLOW", hexcolor: "#ffff33",
+                  bikeflag: "1", delay: "333", cancelflag: "0", dynamicflag: "0" } ] } ] }
+```
+
+## Quirks — handle all of these
+- **Every value is a string.** Convert `minutes`, `length`, `platform`, `delay` to numbers; flags `"0"/"1"` to booleans.
+- `minutes` may be **`"Leaving"`** → `minutes: 0, leaving: true`.
+- `delay` is in **seconds** (`"333"` ≈ 6 min).
+- Defensive: treat any field that could be an array as "object or array" and wrap single objects.
+- No trains (late night): station has **no `etd`** key (see hand-made `etd-empty.json`; replace with a real capture after ~1am).
+- Errors come back with **HTTP 200**: `root.message.error.text` e.g. `"Invalid orig"` (`etd-error.json`). Always check for it.
+- `root.time` is Pacific time with a zone abbreviation; prefer server receive time for "updated at".
+
+## Fixtures (`tests/fixtures/`)
+`etd-embr.json` (real, daytime) · `etd-empty.json` (hand-made) · `etd-error.json` (real) · `stations.json` (real) · `bsa.json` (real, one active advisory).
+Capture more: `curl -s "https://api.bart.gov/api/etd.aspx?cmd=etd&orig=XXXX&key=$KEY&json=y" -o tests/fixtures/etd-xxxx.json`, then check it contains no key.
+
+## Etiquette
+At most one upstream `etd` call per station every ~20 s (server cache + request coalescing). BART updates roughly every 30 s; faster polling gains nothing.
