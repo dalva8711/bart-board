@@ -11,7 +11,7 @@
     "start": "node --env-file-if-exists=.env server/index.js",
     "dev": "node --watch --env-file-if-exists=.env server/index.js",
     "mock": "node --watch --env-file-if-exists=.env server/index.js --mock",
-    "test": "node --test \"tests/server/**/*.test.js\"",
+    "test": "node --test \"tests/server/**/*.test.js\" \"tests/public/**/*.test.js\"",
     "test:ui": "playwright test"
   },
   "dependencies": {

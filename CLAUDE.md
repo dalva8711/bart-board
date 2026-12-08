@@ -29,14 +29,14 @@ full-screen on an iPad Air (iOS 27, landscape) locked in Guided Access. The full
 | `npm run dev` | Server with auto-restart on http://127.0.0.1:8080, live BART data |
 | `npm run mock` | Same, but serves `tests/fixtures/` instead of calling BART |
 | `npm start` | Production start (no watch) |
-| `npm test` | Server unit tests (`node --test`) |
+| `npm test` | Server and front-end logic unit tests (`node --test`) |
 | `npm run test:ui` | Playwright tests in WebKit at both iPad Air sizes (starts its own mock server on port 8181) |
 
 ## Layout
 
 - `server/`: Express app (`app.js` builds the app, `index.js` starts it) and the BART client
 - `public/`: the board page, served as-is
-- `tests/server/`, `tests/ui/`, `tests/fixtures/` (real BART responses; `etd-empty.json` is hand-made)
+- `tests/server/`, `tests/public/` (unit tests for pure `public/` modules), `tests/ui/`, `tests/fixtures/` (real BART responses; `etd-empty.json` is hand-made)
 - `docs/`: PLAN, DECISIONS, phase plans
 
 ## Agents and skills
@@ -44,7 +44,7 @@ full-screen on an iPad Air (iOS 27, landscape) locked in Guided Access. The full
 | Agent | Owns |
 |-------|------|
 | `bart-backend` | `server/`, `tests/server/` |
-| `board-ui` | `public/` |
+| `board-ui` | `public/`, `tests/public/` |
 | `qa-playwright` | Testing through Playwright MCP, `tests/ui/`. Reports problems and doesn't fix app code. |
 
 Skills:

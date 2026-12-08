@@ -15,6 +15,11 @@
 | 2026-12-07 | Mock mode: `etd-<abbr>.json` if present (only EMBR), else `etd-empty.json` | Never shows trains BART didn't return for that station. Gives Phase 2 an empty-state to test. |
 | 2026-12-07 | `server/data/stations.json` snapshot is a fallback for station validation | Validation still works if BART is down at boot. Served with `updatedAt: null`; the live list replaces it. |
 | 2026-12-07 | An estimate with unparseable `minutes`/`platform` is dropped, not defaulted | Rule 5: never show invented data. |
+| 2026-12-07 | Default station is **EMBR** until Phase 3 settings | User choice. It's also the only station with a real mock fixture. |
+| 2026-12-07 | Old data: footer amber at ≥ 60 s or `stale`, red when our server is unreachable; times dimmed at 3 min; replaced by "No live data · last update …" at 10 min | User choice. BART times quickly become wrong, so very old data is hidden rather than shown as current. |
+| 2026-12-07 | Fit-to-screen is **scale, then wrap, then trim**: type grows to fill the screen down to a floor (destination ≈ 24 px at 1180); only names too wide at the floor wrap (≤ 2 lines); rows are trimmed only at the floor | User choice after QA found real long names removing rows that would have fit. |
+| 2026-12-07 | Bike icon moved from Phase 2 to Phase 6 (optional, off by default) | The flag is true for nearly every train, so it's clutter without information. |
+| 2026-12-07 | Data age is computed as `(serverTime − updatedAt) + (now − receivedAt)` | Correct even when the iPad clock is off. |
 
 ## BART API notes (observed 2026-12-07)
 

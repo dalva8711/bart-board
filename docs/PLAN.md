@@ -210,15 +210,15 @@ network access returns `stale: true` instead of an error.
 
 **Owner:** `board-ui` · **Verified by:** `qa-playwright`
 
-- [ ] Full-screen board, no visible controls. Layout:
+- [x] Full-screen board, no visible controls. Layout:
   - **Header:** station name (large) + current time.
-  - **Body:** departures grouped by platform/direction. Each row: line-color bar, destination, next 2–3 times (`Leaving` / `3 min` / `11 min`), car count. Optional tiny bike icon.
+  - **Body:** departures grouped by platform/direction. Each row: line-color bar, destination, next 2–3 times (`Leaving` / `3 min` / `11 min`), car count. *(Bike icon moved to Phase 6 as an optional extra.)*
   - **Footer (subtle):** "Updated 12 s ago"; turns amber/red when data is stale or offline.
-- [ ] Large, legible type sized for reading across a room (fluid sizing with `clamp()` / `vw`).
-- [ ] Designed for landscape (1180×820 and 1366×1024); if the iPad is rotated, show a simple "rotate to landscape" message rather than a squeezed board. No scrolling — if too many destinations, show the soonest N per platform.
-- [ ] Poll `/api/departures/:abbr` every ~15 s; tick "minutes" locally between polls is **not** done (avoid showing invented data) — just refresh "updated X s ago".
-- [ ] Graceful states: loading, no trains (late night — "No scheduled departures"), offline/stale.
-- [ ] Hard-coded default station for now (configurable via `?station=XXXX`).
+- [x] Large, legible type sized for reading across a room (fluid sizing with `clamp()` / `vw`). *(Type scales to fill the screen; long names wrap to 2 lines.)*
+- [x] Designed for landscape (1180×820 and 1366×1024); if the iPad is rotated, show a simple "rotate to landscape" message rather than a squeezed board. No scrolling — if too many destinations, show the soonest N per platform.
+- [x] Poll `/api/departures/:abbr` every ~15 s; tick "minutes" locally between polls is **not** done (avoid showing invented data) — just refresh "updated X s ago".
+- [x] Graceful states: loading, no trains (late night — "No scheduled departures"), offline/stale. *(Dimmed after 3 min, "No live data" after 10 min.)*
+- [x] Hard-coded default station for now (configurable via `?station=XXXX`). *(EMBR.)*
 
 **Acceptance (Playwright MCP, `ipad-check` skill):** board renders at all four iPad viewports without
 overflow or truncated destinations; empty/night fixture shows the empty state; blocking `/api/*`
@@ -288,6 +288,7 @@ server recovers on its own; deploying a CSS change shows up on the iPad without 
 - [ ] **Service advisories** (`bsa`): a single slim banner only when there is an active advisory; hidden otherwise.
 - [ ] Delay/cancellation styling (e.g. "+4 min" in amber, struck-through cancelled).
 - [ ] Optional elevator outage line for the selected station.
+- [ ] Optional tiny bike icon per row (moved from Phase 2; off by default, since nearly every train allows bikes).
 - [ ] Optional "walk time" setting: hide trains you can't make (e.g. < 5 min away).
 - [ ] Every extra is **off by default or auto-hidden** — the no-clutter rule wins.
 
