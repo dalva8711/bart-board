@@ -249,12 +249,12 @@ switches within one poll; reload page → selection persists; panel auto-closes 
 
 **Owner:** `board-ui`
 
-- [ ] Design token sets (CSS custom properties) for dark and light. Dark uses near-black background with high-contrast text (classic transit-board feel); light is a clean white board. BART line colors must stay legible on both (check yellow on white!).
-- [ ] Theme modes: **Auto (sunrise/sunset)** — the **default** — plus **Light**, **Dark**, **Auto (schedule)**, **Follow system**.
+- [x] Design token sets (CSS custom properties) for dark and light. Dark uses near-black background with high-contrast text (classic transit-board feel); light is a clean white board. BART line colors must stay legible on both (check yellow on white!). *(Light bars get a dark outline; every text token ≥ 4.5:1 in dark, light and night.)*
+- [x] Theme modes: **Auto (sunrise/sunset)** — the **default** — plus **Light**, **Dark**, **Auto (schedule)**, **Follow system**.
   - Schedule: user picks "Dark from 19:00 to 07:00" (handles ranges crossing midnight).
   - Sunrise/sunset: computed locally from the selected station's lat/long (from the station list) — no extra API.
-- [ ] Theme re-evaluated every minute; smooth transition (short fade, no flash).
-- [ ] Optional: dim brightness further in the deep-night window (lower-contrast "night" palette) since the iPad can't auto-dim inside Guided Access reliably.
+- [x] Theme re-evaluated every minute; smooth transition (short fade, no flash). *(Checked every second; 600 ms fade; a boot script paints the last theme before first load.)*
+- [x] Optional: dim brightness further in the deep-night window (lower-contrast "night" palette) since the iPad can't auto-dim inside Guided Access reliably. *(Off by default; 23:00–05:00 Pacific, dark theme only.)*
 
 **Acceptance:** Playwright MCP verifies each mode; fake the clock (`browser_evaluate` / Playwright
 clock) across the computed sunset and sunrise times (and a winter and a summer date) and confirm the switch; contrast check on both themes;

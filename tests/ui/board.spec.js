@@ -188,7 +188,7 @@ test.describe('states', () => {
 test.describe('freshness', () => {
   test('offline within one poll when /api is blocked', async ({ page, api, consoleGuard }) => {
     consoleGuard.allowLoadFailure('/api/departures/');
-    await openWithClock(page, api);
+    await openWithClock(page, api, '/?theme=dark'); // the color below is the dark --error token
     await expect(page.locator('body')).toHaveAttribute('data-state', 'board');
     await expect(page.locator('#status')).toHaveAttribute('data-freshness', 'fresh');
     await page.route(API, (route) => route.abort());
@@ -218,7 +218,7 @@ test.describe('freshness', () => {
 
   test('stale: true from the server shows amber "BART not responding"', async ({ page }) => {
     await page.route(API, (route) => route.fulfill({ json: payload(stressPlatforms(), { stale: true, ageSec: 20 }) }));
-    await page.goto('/');
+    await page.goto('/?theme=dark'); // the color below is the dark --warn token (Phase 4 default is 'sun')
     await expect(page.locator('#status')).toHaveAttribute('data-freshness', 'stale');
     await expect(page.locator('#status')).toHaveText(/^Updated \d+ s ago · BART not responding$/);
     const color = await page.locator('#status').evaluate((e) => getComputedStyle(e).color);

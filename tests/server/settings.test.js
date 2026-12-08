@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from '../../server/app.js';
-import { validateSettings } from '../../server/settings.js';
+import { validateSettings, DEFAULT_THEME } from '../../server/settings.js';
 import { createSettingsStore, createMemoryStore } from '../../server/settings-store.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
@@ -15,6 +15,8 @@ const KEY = 'SENTINEL-KEY-789';
 const T0 = Date.parse('2026-12-08T05:07:17Z');
 const ABBRS = ['EMBR', 'MONT', '12TH', 'DALY'];
 const GOOD = { station: 'MONT', platform: 2, direction: null, timesPerRow: 2 };
+/** What the server returns for GOOD: a copy without theme gets DEFAULT_THEME. */
+const GOOD_OUT = { ...GOOD, theme: { ...DEFAULT_THEME } };
 
 const servers = [];
 const tmpDirs = [];
@@ -53,13 +55,13 @@ async function start(opts = {}) {
 
 // ---- validateSettings ----
 
-test('validateSettings accepts a good object and returns a fresh copy with exactly 4 keys', () => {
+test('validateSettings accepts a good object and returns a fresh copy with the 4 keys plus theme', () => {
   const input = { station: 'mont', platform: null, direction: 'South', timesPerRow: 3 };
   const r = validateSettings(input, ABBRS);
   assert.equal(r.ok, true);
-  assert.deepEqual(r.settings, { station: 'MONT', platform: null, direction: 'South', timesPerRow: 3 });
+  assert.deepEqual(r.settings, { station: 'MONT', platform: null, direction: 'South', timesPerRow: 3, theme: { ...DEFAULT_THEME } });
   assert.notEqual(r.settings, input);
-  assert.deepEqual(Object.keys(r.settings), ['station', 'platform', 'direction', 'timesPerRow']);
+  assert.deepEqual(Object.keys(r.settings), ['station', 'platform', 'direction', 'timesPerRow', 'theme']);
   assert.equal(validateSettings({ ...GOOD, platform: 9 }, new Set(ABBRS)).ok, true);
 });
 
@@ -75,6 +77,72 @@ test('validateSettings rejects every bad field, unknown keys, missing keys and n
     null, undefined, [], 'MONT', 3, new Date(),
   ];
   for (const b of bad) assert.deepEqual(validateSettings(b, ABBRS), { ok: false }, JSON.stringify(b));
+});
+
+// ---- theme (Phase 4) ----
+
+const THEME = { mode: 'schedule', darkFrom: '20:30', darkTo: '06:00', nightDim: true };
+
+test('validateSettings: a missing theme becomes DEFAULT_THEME (copies saved before Phase 4)', () => {
+  assert.deepEqual(DEFAULT_THEME, { mode: 'sun', darkFrom: '19:00', darkTo: '07:00', nightDim: false });
+  const r = validateSettings(GOOD, ABBRS);
+  assert.deepEqual(r, { ok: true, settings: GOOD_OUT });
+  assert.notEqual(r.settings.theme, DEFAULT_THEME); // a fresh copy, never the frozen default
+});
+
+test('validateSettings: a valid theme is kept as a fresh copy; every mode and boundary time is accepted', () => {
+  const input = { ...GOOD, theme: { ...THEME } };
+  const r = validateSettings(input, ABBRS);
+  assert.equal(r.ok, true);
+  assert.deepEqual(r.settings.theme, THEME);
+  assert.notEqual(r.settings.theme, input.theme);
+  for (const mode of ['sun', 'light', 'dark', 'schedule', 'system']) {
+    assert.equal(validateSettings({ ...GOOD, theme: { ...THEME, mode } }, ABBRS).ok, true, mode);
+  }
+  for (const [darkFrom, darkTo] of [['00:00', '23:30'], ['23:30', '00:00'], ['07:00', '19:00']]) {
+    assert.equal(validateSettings({ ...GOOD, theme: { ...THEME, darkFrom, darkTo } }, ABBRS).ok, true, `${darkFrom}-${darkTo}`);
+  }
+});
+
+test('validateSettings rejects every bad theme field', () => {
+  const t = (patch) => ({ ...GOOD, theme: { ...THEME, ...patch } });
+  const { nightDim, ...missing } = THEME;
+  const bad = [
+    t({ mode: 'auto' }), t({ mode: 'Dark' }), t({ mode: '' }), t({ mode: null }),
+    t({ darkFrom: '19:15' }), t({ darkFrom: '24:00' }), t({ darkFrom: '7:00' }), t({ darkFrom: '19:00:00' }), t({ darkFrom: 1900 }),
+    t({ darkTo: '07:45' }), t({ darkTo: '' }), t({ darkTo: null }),
+    t({ darkFrom: '19:00', darkTo: '19:00' }),
+    t({ nightDim: 'true' }), t({ nightDim: 1 }), t({ nightDim: null }),
+    t({ extra: 1 }), { ...GOOD, theme: missing }, { ...GOOD, theme: {} },
+    { ...GOOD, theme: null }, { ...GOOD, theme: [] }, { ...GOOD, theme: 'dark' }, { ...GOOD, theme: undefined },
+  ];
+  for (const b of bad) assert.deepEqual(validateSettings(b, ABBRS), { ok: false }, JSON.stringify(b));
+});
+
+test('PUT with a theme round-trips; PUT without one gets DEFAULT_THEME', async () => {
+  const s = await start();
+  const withTheme = await s.put('/api/settings', { ...GOOD, theme: THEME });
+  assert.equal(withTheme.res.status, 200);
+  assert.deepEqual(withTheme.body.settings, { ...GOOD, theme: THEME });
+  assert.deepEqual((await s.get('/api/settings')).body.settings, { ...GOOD, theme: THEME });
+  const without = await s.put('/api/settings', GOOD);
+  assert.equal(without.res.status, 200);
+  assert.deepEqual(without.body.settings, GOOD_OUT);
+  const bad = await s.put('/api/settings', { ...GOOD, theme: { ...THEME, darkFrom: '19:15' } });
+  assert.equal(bad.res.status, 400);
+  assert.deepEqual(bad.body, { error: 'invalid_settings' });
+  assert.deepEqual((await s.get('/api/settings')).body.settings, GOOD_OUT);
+});
+
+test('GET migrates a 4-key settings file written before Phase 4', async () => {
+  const d = await tmp();
+  const file = path.join(d, 'data', 'settings.json');
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({ settings: GOOD, savedAt: '2026-12-07T20:00:00.000Z' }));
+  const s = await start({ settingsStore: createSettingsStore({ file }) });
+  const { res, body } = await s.get('/api/settings');
+  assert.equal(res.status, 200);
+  assert.deepEqual(body, { settings: GOOD_OUT, savedAt: '2026-12-07T20:00:00.000Z' });
 });
 
 // ---- file store ----
@@ -183,7 +251,7 @@ test('PUT then GET round-trips; savedAt is the server clock; station is upper-ca
   const s = await start();
   const put = await s.put('/api/settings', { ...GOOD, station: 'mont' });
   assert.equal(put.res.status, 200);
-  assert.deepEqual(put.body, { settings: GOOD, savedAt: '2026-12-08T05:07:17.000Z' });
+  assert.deepEqual(put.body, { settings: GOOD_OUT, savedAt: '2026-12-08T05:07:17.000Z' });
   s.t += 60_000;
   const get = await s.get('/api/settings');
   assert.deepEqual(get.body, put.body);
@@ -282,7 +350,7 @@ test('live mode with no settingsStore uses the file store at settingsFile', asyn
   const file = path.join(d, 'data', 'settings.json');
   const s = await start({ settingsStore: undefined, settingsFile: file });
   await s.put('/api/settings', GOOD);
-  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).settings, GOOD);
+  assert.deepEqual(JSON.parse(await readFile(file, 'utf8')).settings, GOOD_OUT);
   assert.deepEqual(await readdir(path.join(d, 'data')), ['settings.json']);
 });
 
@@ -292,7 +360,7 @@ test('mock mode keeps settings in memory and never creates a data folder', async
   const s = await start({ mock: true, source: undefined, settingsStore: undefined, settingsFile: path.join(dataDir, 'settings.json') });
   const put = await s.put('/api/settings', GOOD);
   assert.equal(put.res.status, 200);
-  assert.deepEqual((await s.get('/api/settings')).body.settings, GOOD);
+  assert.deepEqual((await s.get('/api/settings')).body.settings, GOOD_OUT);
   assert.equal(existsSync(dataDir), false);
 });
 

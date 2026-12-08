@@ -1,23 +1,27 @@
-/* BART Board styles. All colors live in the token set below; Phase 4 adds a light set. */
+/* BART Board styles. All colors live in the token sets below: dark (default :root), light and
+   night. board.js sets html[data-theme="light"|"dark"] and html[data-night] (see theme.js).
+   Every text token is >= 4.5:1 on its background in each set (ratios in the comments). */
 
 :root {
   color-scheme: dark;
   --bg: #000000;
   --surface: #0e1116;
-  --text: #f2f4f7;
-  --text-muted: #9aa3ad;
-  --text-dim: #6b7480;
+  --text: #f2f4f7;       /* 19.1:1 on --bg */
+  --text-muted: #9aa3ad; /* 8.2:1 on --bg, 7.4:1 on --surface */
+  --text-dim: #747d88;   /* 5.0:1 on --bg */
   --rule: #232933;
   --line-unknown: #7a828c;
   --bar-outline: rgb(255 255 255 / 0.18);
-  --warn: #ffb020;
-  --error: #ff5c5c;
+  --bar-outline-width: 1px;
+  --bar-brightness: 1;
+  --warn: #ffb020;       /* 11.5:1 */
+  --error: #ff5c5c;      /* 6.9:1 */
 
   /* Settings sheet */
   --sheet-bg: var(--surface);
   --sheet-backdrop: var(--bg);
   --control-bg: #1a1f27;
-  --control-text: var(--text);
+  --control-text: var(--text);    /* 15.0:1 on --control-bg */
   --control-on-bg: var(--text);
   --control-on-text: var(--bg);
   --placeholder: #8a939e; /* 5.3:1 on --control-bg */
@@ -26,6 +30,65 @@
   --font: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
   --pad: clamp(16px, 2vw, 36px);
   --dim-opacity: 0.45;
+  --theme-fade: 0.6s;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --bg: #ffffff;
+  --surface: #f2f4f7;
+  --text: #0b0d10;       /* 19.5:1 on --bg, 17.7:1 on --surface */
+  --text-muted: #4a525c; /* 7.9:1 on --bg, 7.2:1 on --surface */
+  --text-dim: #59616b;   /* 6.3:1 on --bg */
+  --rule: #d5d9de;
+  --line-unknown: #7a828c;
+  /* Solid outline so yellow (#ffff33) and white bars show on white: 7.9:1 vs white. */
+  --bar-outline: #4a525c;
+  --bar-outline-width: 1.5px;
+  --warn: #8f5300;       /* 6.2:1 */
+  --error: #c0262d;      /* 5.9:1 */
+  --control-bg: #dfe3e8; /* --control-text 15.1:1 */
+  --placeholder: #59616b; /* 4.9:1 on --control-bg */
+  --focus: #0a66c2;
+}
+
+/* Night palette (opt-in "Dim late at night", 23:00-05:00 Pacific, dark theme only):
+   dimmer text and bars, still >= 4.5:1. */
+:root[data-theme="dark"][data-night] {
+  --surface: #0a0c0f;
+  --text: #a3a3a3;       /* 8.3:1 on --bg, 7.8:1 on --surface */
+  --text-muted: #8c8c8c; /* 6.3:1 on --bg, 5.8:1 on --surface */
+  --text-dim: #7a7a7a;   /* 4.9:1 on --bg */
+  --rule: #1a1d22;
+  --bar-outline: rgb(255 255 255 / 0.1);
+  --bar-brightness: 0.7;
+  --warn: #b58a3a;       /* 6.7:1 */
+  --error: #d0605a;      /* 5.5:1 */
+  --control-bg: #16191e; /* --control-text 7.0:1 */
+  --placeholder: #878787; /* 4.9:1 on --control-bg */
+  --focus: #4f86bd;
+}
+
+/* Theme change fade: board.js sets data-theme-fading for ~700 ms on a change after the first
+   apply. #board keeps its opacity transition (staleness dimming). No fade with reduced motion. */
+@media (prefers-reduced-motion: no-preference) {
+  :root[data-theme-fading],
+  :root[data-theme-fading] *,
+  :root[data-theme-fading] *::backdrop {
+    transition:
+      background-color var(--theme-fade) ease,
+      color var(--theme-fade) ease,
+      border-color var(--theme-fade) ease,
+      box-shadow var(--theme-fade) ease,
+      filter var(--theme-fade) ease;
+  }
+  :root[data-theme-fading] #board {
+    transition:
+      opacity 0.4s ease,
+      background-color var(--theme-fade) ease,
+      color var(--theme-fade) ease,
+      border-color var(--theme-fade) ease;
+  }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -168,7 +231,8 @@ body[data-state="board"] #station-name {
   align-self: stretch;
   border-radius: 0.16em;
   background: var(--line, var(--line-unknown));
-  box-shadow: inset 0 0 0 1px var(--bar-outline);
+  box-shadow: inset 0 0 0 var(--bar-outline-width) var(--bar-outline);
+  filter: brightness(var(--bar-brightness));
   margin: 0.08em 0;
 }
 
@@ -307,20 +371,28 @@ body:is([data-state="board"], [data-state="empty"], [data-state="nodata"]) #stat
   min-height: 0;
 }
 
+/* Left column: the controls scroll, Done stays pinned below them. */
 .sheet-controls {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-rows: minmax(0, 1fr) auto;
   gap: 0.6em;
   min-height: 0;
+}
+
+.sheet-scroll {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+  min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   touch-action: pan-y;
 }
 
 #settings-title {
-  font-size: 1.6em;
+  font-size: 1.4em;
   font-weight: 700;
   outline: none;
-  margin-bottom: 0.2em;
 }
 
 .sheet-controls h3 {
@@ -329,8 +401,19 @@ body:is([data-state="board"], [data-state="empty"], [data-state="nodata"]) #stat
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--text-muted);
-  margin-top: 0.6em;
+  margin-top: 0.2em;
 }
+
+/* Label and buttons on one row (Times per row, Dim late at night), so the left column fits
+   1180x820 without scrolling, even in Schedule mode. */
+.inline-setting {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
+  margin-top: 0.2em;
+}
+.sheet-controls .inline-setting h3 { margin-top: 0; }
 
 .segmented {
   display: flex;
@@ -351,25 +434,48 @@ body:is([data-state="board"], [data-state="empty"], [data-state="nodata"]) #stat
   touch-action: manipulation;
 }
 
-#settings :is(.filter-option, .times-option) { font-weight: 600; }
+#settings :is(.filter-option, .times-option, .theme-option, .night-option) { font-weight: 600; }
 
-/* Filter: All / North / South on the first row, Platform buttons below at the same width. */
-#settings-filter {
+/* Filter: All / North / South on the first row, Platform buttons below at the same width.
+   Theme uses the same 3-column grid. */
+#settings-filter,
+#settings-theme {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-#settings .filter-option { padding: 0 0.3em; min-width: 0; }
+#settings :is(.filter-option, .theme-option) { padding: 0 0.3em; min-width: 0; }
 
-#settings .times-option { flex: 1 0 auto; }
-#settings .times-option { min-width: 4em; }
+#settings :is(.times-option, .night-option) { flex: 1 0 auto; }
+#settings :is(.times-option, .night-option) { min-width: 4em; }
 
-#settings :is(.filter-option, .times-option)[aria-pressed="true"] {
+#settings :is(.filter-option, .times-option, .theme-option, .night-option)[aria-pressed="true"] {
   background: var(--control-on-bg);
   color: var(--control-on-text);
 }
 
+/* Schedule: "Dark from [-] 7:00 PM [+]" and "until [-] 7:00 AM [+]". */
+#settings-schedule {
+  display: grid;
+  grid-template-columns: auto 56px minmax(0, 1fr) 56px;
+  align-items: center;
+  gap: 8px 10px;
+}
+#settings-schedule[hidden] { display: none; }
+.schedule-label { color: var(--text-muted); white-space: nowrap; }
+#settings .schedule-step { padding: 0; font-weight: 700; font-size: 1.2em; }
+.schedule-time {
+  text-align: center;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+#settings-theme-status {
+  font-size: 0.8em;
+  color: var(--text-muted);
+  min-height: 1.3em;
+}
+
 #settings-done {
-  margin-top: auto;
   font-weight: 700;
   min-height: 64px;
 }

@@ -30,7 +30,7 @@ test('GET /api/departures/embr returns the normalized contract', async () => {
   const s = await start();
   const { res, body } = await s.get('/api/departures/embr');
   assert.equal(res.status, 200);
-  assert.deepEqual(body.station, { abbr: 'EMBR', name: 'Embarcadero' });
+  assert.deepEqual(body.station, { abbr: 'EMBR', name: 'Embarcadero', lat: 37.792874, lon: -122.39702 });
   assert.equal(body.updatedAt, '2026-12-08T05:07:17.000Z');
   assert.equal(body.serverTime, '2026-12-08T05:07:17.000Z');
   assert.equal(body.stale, false);

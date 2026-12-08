@@ -1,7 +1,9 @@
-// Settings sheet: hidden long-press detector, <dialog id="settings">, station search, filter and
-// times controls, 60 s inactivity auto-close. The board owns the settings; this module only
+// Settings sheet: hidden long-press detector, <dialog id="settings">, station search, filter,
+// times and theme controls, 60 s inactivity auto-close. The board owns the settings; this module only
 // reports taps through the callbacks. All API text goes through textContent.
 import { matchStation } from './settings.js';
+import { DEFAULT_THEME, THEME_MODES, formatHHMM, stepTime } from './theme.js';
+import { formatClock } from './model.js';
 
 const LONG_PRESS_MS = 1_500;
 const MOVE_TOLERANCE_PX = 12;
@@ -12,18 +14,22 @@ const STATIONS_RETRY_MS = 10_000;
 
 /**
  * @param {{
- *   getContext: () => { settings: { station: string, platform: number|null, direction: string|null, timesPerRow: number },
- *                       platforms: { platform: number, directions: string[] }[] },
+ *   getContext: () => { settings: { station: string, platform: number|null, direction: string|null, timesPerRow: number,
+ *                                   theme: { mode: string, darkFrom: string, darkTo: string, nightDim: boolean } },
+ *                       platforms: { platform: number, directions: string[] }[],
+ *                       theme: { theme: 'light'|'dark', night: boolean, nextChange: Date|null } | null },
  *   onStation: (abbr: string) => void,
  *   onFilter: (filter: { platform: number|null, direction: string|null }) => void,
  *   onTimes: (n: number) => void,
+ *   onTheme: (patch: { mode?: string, darkFrom?: string, darkTo?: string, nightDim?: boolean }) => void,
  * }} hooks
  */
-export function initPanel({ getContext, onStation, onFilter, onTimes }) {
+export function initPanel({ getContext, onStation, onFilter, onTimes, onTheme }) {
   const $ = (id) => document.getElementById(id);
   const dialog = $('settings');
   // Filled in by build() on first open.
   let filterBox, timesBox, search, list, listStatus, listMsg, retryBtn, done;
+  let themeBox, scheduleBox, darkFromOut, darkToOut, nightBox, themeStatus;
 
   let stations = null; // [{ abbr, name, city }] once loaded
   let loadingStations = false;
@@ -193,6 +199,61 @@ export function initPanel({ getContext, onStation, onFilter, onTimes }) {
     });
   }
 
+  // ---------- Theme ----------
+
+  const themeOf = (ctx) => ctx.settings.theme ?? DEFAULT_THEME;
+
+  function renderTheme(ctx) {
+    const t = themeOf(ctx);
+    for (const b of themeBox.querySelectorAll('.theme-option')) {
+      b.setAttribute('aria-pressed', String(b.dataset.mode === t.mode));
+    }
+    scheduleBox.hidden = t.mode !== 'schedule';
+    setText(darkFromOut, formatHHMM(t.darkFrom));
+    setText(darkToOut, formatHHMM(t.darkTo));
+    for (const b of nightBox.querySelectorAll('.night-option')) {
+      b.setAttribute('aria-pressed', String((b.dataset.night === 'on') === t.nightDim));
+    }
+    setText(themeStatus, themeStatusText(t, ctx.theme));
+  }
+
+  function setText(node, text) {
+    if (node.textContent !== text) node.textContent = text;
+  }
+
+  /** "Dark now · light at 7:12 AM", "Following the iPad setting", … */
+  function themeStatusText(t, r) {
+    if (!r) return '';
+    const now = r.theme === 'dark' ? 'Dark now' : 'Light now';
+    const dim = r.night ? ' · dimmed' : '';
+    if (t.mode === 'system') return `Following the iPad setting · ${now.toLowerCase()}${dim}`;
+    if (t.mode === 'light') return 'Always light';
+    if (t.mode === 'dark') return `Always dark${dim}`;
+    if (!r.nextChange) return `${now}${dim}`;
+    return `${now}${dim} · ${r.theme === 'dark' ? 'light' : 'dark'} at ${formatClock(r.nextChange)}`;
+  }
+
+  function wireTheme() {
+    themeBox.addEventListener('click', (e) => {
+      const b = e.target.closest('.theme-option');
+      if (b && THEME_MODES.includes(b.dataset.mode)) onTheme({ mode: b.dataset.mode });
+    });
+    scheduleBox.addEventListener('click', (e) => {
+      const b = e.target.closest('.schedule-step');
+      if (!b) return;
+      const field = b.dataset.field;
+      const step = Number(b.dataset.step);
+      if ((field !== 'darkFrom' && field !== 'darkTo') || (step !== 30 && step !== -30)) return;
+      const t = themeOf(getContext());
+      const other = field === 'darkFrom' ? t.darkTo : t.darkFrom;
+      onTheme({ [field]: stepTime(t[field], step, other) });
+    });
+    nightBox.addEventListener('click', (e) => {
+      const b = e.target.closest('.night-option');
+      if (b) onTheme({ nightDim: b.dataset.night === 'on' });
+    });
+  }
+
   // ---------- Stations ----------
 
   async function loadStations() {
@@ -201,10 +262,13 @@ export function initPanel({ getContext, onStation, onFilter, onTimes }) {
     stationsRetry = 0;
     loadingStations = true;
     setStatus('Loading stations…');
+    // Plain timer on our own controller (see armTimeout in board.js for why not AbortSignal.timeout).
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), STATIONS_TIMEOUT_MS);
     try {
       const res = await fetch('/api/stations', {
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(STATIONS_TIMEOUT_MS),
+        signal: controller.signal,
       });
       const body = res.ok ? await res.json() : null;
       const got = Array.isArray(body?.stations) ? body.stations : [];
@@ -220,6 +284,7 @@ export function initPanel({ getContext, onStation, onFilter, onTimes }) {
       setStatus('Can’t load the station list', true);
       if (dialog.open) stationsRetry = setTimeout(loadStations, STATIONS_RETRY_MS);
     } finally {
+      clearTimeout(timer);
       loadingStations = false;
     }
   }
@@ -318,9 +383,16 @@ export function initPanel({ getContext, onStation, onFilter, onTimes }) {
     listStatus = $('settings-stations-box');
     listMsg = $('settings-stations-status');
     retryBtn = $('settings-stations-retry');
+    themeBox = $('settings-theme');
+    scheduleBox = $('settings-schedule');
+    darkFromOut = $('settings-dark-from');
+    darkToOut = $('settings-dark-to');
+    nightBox = $('settings-night');
+    themeStatus = $('settings-theme-status');
     done = $('settings-done');
     done.addEventListener('click', close);
     wireFilter();
+    wireTheme();
     wireStations();
   }
 
@@ -332,6 +404,7 @@ export function initPanel({ getContext, onStation, onFilter, onTimes }) {
     if (force) filterKey = '';
     renderFilter(ctx);
     renderTimes(ctx);
+    renderTheme(ctx);
     renderCurrent(ctx, force);
   }
 

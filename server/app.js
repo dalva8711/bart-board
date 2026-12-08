@@ -95,8 +95,10 @@ export function createApp({
     } catch {
       return res.status(502).json({ error: 'upstream_unavailable' });
     }
+    // lat/lon let the board work out sunrise and sunset for the Auto theme (Phase 4).
+    const coords = Number.isFinite(station.lat) && Number.isFinite(station.lon) ? { lat: station.lat, lon: station.lon } : {};
     res.json({
-      station: { abbr: station.abbr, name: station.name },
+      station: { abbr: station.abbr, name: station.name, ...coords },
       updatedAt: new Date(result.fetchedAt).toISOString(),
       serverTime: new Date(now()).toISOString(),
       stale: result.stale,

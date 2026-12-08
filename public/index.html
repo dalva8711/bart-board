@@ -6,6 +6,8 @@
   <meta name="color-scheme" content="dark">
   <title>BART Board</title>
   <link rel="icon" href="data:,"><!-- placeholder; real app icon arrives in Phase 5 -->
+  <!-- Applies the last theme before first paint (no flash); board.js takes over after. -->
+  <script src="theme-boot.js"></script>
   <link rel="stylesheet" href="styles.css">
   <script type="module" src="board.js"></script>
 </head>
@@ -26,13 +28,43 @@
   <template id="settings-template">
     <div class="sheet">
       <div class="sheet-controls">
+        <div class="sheet-scroll">
         <h2 id="settings-title" tabindex="-1" autofocus>Settings</h2>
         <h3 id="settings-filter-label">Show</h3>
         <div id="settings-filter" class="segmented" role="group" aria-labelledby="settings-filter-label"></div>
-        <h3 id="settings-times-label">Times per row</h3>
-        <div id="settings-times" class="segmented" role="group" aria-labelledby="settings-times-label">
-          <button type="button" class="times-option" data-times="2" aria-pressed="false">2</button>
-          <button type="button" class="times-option" data-times="3" aria-pressed="true">3</button>
+        <div class="inline-setting">
+          <h3 id="settings-times-label">Times per row</h3>
+          <div id="settings-times" class="segmented" role="group" aria-labelledby="settings-times-label">
+            <button type="button" class="times-option" data-times="2" aria-pressed="false">2</button>
+            <button type="button" class="times-option" data-times="3" aria-pressed="true">3</button>
+          </div>
+        </div>
+        <h3 id="settings-theme-label">Theme</h3>
+        <div id="settings-theme" class="segmented" role="group" aria-labelledby="settings-theme-label">
+          <button type="button" class="theme-option" data-mode="sun" aria-pressed="true">Auto (sun)</button>
+          <button type="button" class="theme-option" data-mode="light" aria-pressed="false">Light</button>
+          <button type="button" class="theme-option" data-mode="dark" aria-pressed="false">Dark</button>
+          <button type="button" class="theme-option" data-mode="schedule" aria-pressed="false">Schedule</button>
+          <button type="button" class="theme-option" data-mode="system" aria-pressed="false">System</button>
+        </div>
+        <div id="settings-schedule" role="group" aria-label="Dark theme schedule" hidden>
+          <span class="schedule-label" id="settings-dark-from-label">Dark from</span>
+          <button type="button" class="schedule-step" data-field="darkFrom" data-step="-30" aria-label="Dark from: 30 minutes earlier">−</button>
+          <output id="settings-dark-from" class="schedule-time" aria-labelledby="settings-dark-from-label"></output>
+          <button type="button" class="schedule-step" data-field="darkFrom" data-step="30" aria-label="Dark from: 30 minutes later">+</button>
+          <span class="schedule-label" id="settings-dark-to-label">until</span>
+          <button type="button" class="schedule-step" data-field="darkTo" data-step="-30" aria-label="Until: 30 minutes earlier">−</button>
+          <output id="settings-dark-to" class="schedule-time" aria-labelledby="settings-dark-to-label"></output>
+          <button type="button" class="schedule-step" data-field="darkTo" data-step="30" aria-label="Until: 30 minutes later">+</button>
+        </div>
+        <div class="inline-setting">
+          <h3 id="settings-night-label">Dim late at night</h3>
+          <div id="settings-night" class="segmented" role="group" aria-labelledby="settings-night-label">
+            <button type="button" class="night-option" data-night="off" aria-pressed="true">Off</button>
+            <button type="button" class="night-option" data-night="on" aria-pressed="false">On</button>
+          </div>
+        </div>
+        <p id="settings-theme-status"></p>
         </div>
         <button type="button" id="settings-done">Done</button>
       </div>

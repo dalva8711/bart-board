@@ -3,6 +3,7 @@
 import { buildRows, filterPlatforms, formatTime, dataAgeMs, freshness, formatAge, formatClock } from './model.js';
 import { DEFAULTS, parseUrlOverrides, loadLocal, saveLocal, resolveStartup, effective, validate } from './settings.js';
 import { initPanel } from './panel.js';
+import { resolveTheme, FALLBACK_COORDS } from './theme.js';
 
 const POLL_MS = 15_000;
 const FETCH_TIMEOUT_MS = 12_000;
@@ -76,7 +77,7 @@ async function poll() {
   state.timer = setTimeout(poll, POLL_MS);
   const controller = new AbortController();
   state.controller = controller;
-  const result = await fetchDepartures(state.station, controller.signal);
+  const result = await fetchDepartures(state.station, controller);
   if (gen !== state.generation) return; // switched meanwhile: switchStation already reset the flags
   state.controller = null;
   state.inFlight = false;
@@ -98,14 +99,37 @@ async function poll() {
   }
 }
 
-/** @returns {Promise<{ kind: 'ok', payload: object } | { kind: 'offline'|'upstream'|'unknown' }>} */
-async function fetchDepartures(station, abortSignal) {
+/**
+ * Aborts `controller` with a TimeoutError after `ms`; returns the cancel function. A plain timer
+ * on the request's own controller (not AbortSignal.timeout/any): under load WebKit could lose a
+ * combined signal, so a hung request never ended and polling stopped for good.
+ */
+function armTimeout(controller, ms) {
+  const t = setTimeout(() => controller.abort(new DOMException('timeout', 'TimeoutError')), ms);
+  return () => clearTimeout(t);
+}
+
+/**
+ * The timeout stays armed while the body is read. `controller` is also aborted by a station
+ * switch; the caller's generation check makes that result a no-op.
+ * @returns {Promise<{ kind: 'ok', payload: object } | { kind: 'offline'|'upstream'|'unknown' }>}
+ */
+async function fetchDepartures(station, controller) {
+  const cancelTimeout = armTimeout(controller, FETCH_TIMEOUT_MS);
+  try {
+    return await readDepartures(station, controller.signal);
+  } finally {
+    cancelTimeout();
+  }
+}
+
+async function readDepartures(station, signal) {
   let res;
   try {
     res = await fetch(`/api/departures/${encodeURIComponent(station)}`, {
       cache: 'no-store',
       headers: { Accept: 'application/json' },
-      signal: AbortSignal.any([abortSignal, AbortSignal.timeout(FETCH_TIMEOUT_MS)]),
+      signal,
     });
   } catch {
     return { kind: 'offline' };
@@ -180,6 +204,97 @@ document.addEventListener('visibilitychange', () => {
   if (Date.now() - state.lastStart >= POLL_MS) poll();
 });
 
+// ---------- Theme ----------
+// Resolved on every tick, on settings changes, on prefers-color-scheme changes and when the
+// page becomes visible. See docs/phases/PHASE-4.md, "Applying it (DOM)".
+
+const THEME_LAST_KEY = 'bartBoard.theme.last';
+const THEME_FADE_MS = 700;
+const media = (q) => {
+  try {
+    return window.matchMedia?.(q) ?? null;
+  } catch {
+    return null;
+  }
+};
+const darkQuery = media('(prefers-color-scheme: dark)');
+const reducedMotion = media('(prefers-reduced-motion: reduce)');
+const colorSchemeMeta = document.querySelector('meta[name="color-scheme"]');
+
+const themeState = {
+  applied: null, // { theme, night } last put on <html>; null before the first apply
+  result: null, // last resolveTheme() result, for the sheet's status line
+  coords: null, // last station coordinates seen in a payload
+  fadeTimer: 0,
+  stored: readLastTheme(), // what bartBoard.theme.last holds, to write only on change
+};
+
+function readLastTheme() {
+  try {
+    const v = JSON.parse(storage?.getItem(THEME_LAST_KEY) ?? 'null');
+    return v && typeof v === 'object' ? `${v.theme}|${v.night === true}|${v.until ?? null}` : null;
+  } catch {
+    return null;
+  }
+}
+
+function stationCoords() {
+  const st = state.payload?.station;
+  if (Number.isFinite(st?.lat) && Number.isFinite(st?.lon)) themeState.coords = { lat: st.lat, lon: st.lon };
+  return themeState.coords ?? FALLBACK_COORDS;
+}
+
+/** Resolves and applies the theme. Never throws: a theme problem must not break the board. */
+function applyTheme() {
+  try {
+    const r = resolveTheme({
+      theme: settings.theme,
+      now: new Date(),
+      coords: stationCoords(),
+      systemDark: darkQuery?.matches === true,
+    });
+    themeState.result = r;
+    saveLastTheme(r);
+    const prev = themeState.applied;
+    if (prev && prev.theme === r.theme && prev.night === r.night) return;
+
+    const root = document.documentElement;
+    if (prev && !reducedMotion?.matches) {
+      root.dataset.themeFading = '';
+      clearTimeout(themeState.fadeTimer);
+      themeState.fadeTimer = setTimeout(() => delete root.dataset.themeFading, THEME_FADE_MS);
+    }
+    root.dataset.theme = r.theme;
+    if (r.night) root.dataset.night = '';
+    else delete root.dataset.night;
+    colorSchemeMeta?.setAttribute('content', r.theme);
+    themeState.applied = { theme: r.theme, night: r.night };
+  } catch {
+    // keep whatever theme is showing
+  }
+}
+
+/**
+ * Stores { theme, night, until } for theme-boot.js, only when it changed. `until` is when this
+ * result flips (sun/schedule), so a reload after that instant paints the other theme first.
+ */
+function saveLastTheme(r) {
+  const until = r.nextChange ? r.nextChange.toISOString() : null;
+  const key = `${r.theme}|${r.night}|${until}`;
+  if (key === themeState.stored) return;
+  try {
+    storage?.setItem(THEME_LAST_KEY, JSON.stringify({ theme: r.theme, night: r.night, until }));
+    themeState.stored = key;
+  } catch {
+    // storage full or disabled: only the no-flash boot is lost
+  }
+}
+
+darkQuery?.addEventListener?.('change', () => applyTheme());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') applyTheme();
+});
+
 // ---------- View ----------
 
 function setView(view) {
@@ -190,6 +305,7 @@ function setView(view) {
 
 function update() {
   els.clock.textContent = formatClock(new Date());
+  applyTheme();
 
   panel?.refresh();
 
@@ -497,6 +613,7 @@ function applySaved(rec) {
     state.renderedPayload = null; // re-render the current payload with the new filter/times
     update();
   } else {
+    applyTheme(); // e.g. a theme change
     panel?.refresh();
   }
 }
@@ -557,13 +674,15 @@ async function pushSettings() {
 
 /** @returns {Promise<{ kind: 'ok', savedAt: string|null } | { kind: 'rejected' } | { kind: 'failed' }>} */
 async function putOnce(body) {
+  const controller = new AbortController();
+  const cancelTimeout = armTimeout(controller, SETTINGS_TIMEOUT_MS);
   try {
     const res = await fetch('/api/settings', {
       method: 'PUT',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
       body: JSON.stringify(body),
-      signal: AbortSignal.timeout(SETTINGS_TIMEOUT_MS),
+      signal: controller.signal,
     });
     if (res.ok) {
       const json = await res.json();
@@ -574,6 +693,8 @@ async function putOnce(body) {
     return { kind: 'failed' };
   } catch {
     return { kind: 'failed' };
+  } finally {
+    cancelTimeout();
   }
 }
 
@@ -587,11 +708,13 @@ async function syncSettings() {
   try {
     const before = local;
     let server = null;
+    const controller = new AbortController();
+    const cancelTimeout = armTimeout(controller, SETTINGS_TIMEOUT_MS);
     try {
       const res = await fetch('/api/settings', {
         cache: 'no-store',
         headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(SETTINGS_TIMEOUT_MS),
+        signal: controller.signal,
       });
       if (res.ok) {
         const body = await res.json();
@@ -599,6 +722,8 @@ async function syncSettings() {
       }
     } catch {
       server = null;
+    } finally {
+      cancelTimeout();
     }
     if (server === null) return; // keep local; retried later
     synced = true;
@@ -634,10 +759,12 @@ const panel = initPanel({
   getContext: () => ({
     settings: { ...settings, station: state.station },
     platforms: Array.isArray(state.payload?.platforms) ? state.payload.platforms : [],
+    theme: themeState.result,
   }),
   onStation: (abbr) => changeSettings({ station: abbr, platform: null, direction: null }),
   onFilter: ({ platform, direction }) => changeSettings({ platform, direction }),
   onTimes: (timesPerRow) => changeSettings({ timesPerRow }),
+  onTheme: (patch) => changeSettings({ theme: { ...settings.theme, ...patch } }),
 });
 
 // Render from local/URL settings right away; the server sync runs alongside the first poll.

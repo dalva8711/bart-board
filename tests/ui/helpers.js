@@ -10,20 +10,47 @@ import { test as base, expect } from '@playwright/test';
 export const API = '**/api/departures/*';
 export const SETTINGS_API = '**/api/settings';
 export const POLL_MS = 15_000;
-export const DEFAULTS = Object.freeze({ station: 'EMBR', platform: null, direction: null, timesPerRow: 3 });
+/** Phase 4: what a settings copy without `theme` (saved before Phase 4) reads back as. */
+export const DEFAULT_THEME = Object.freeze({ mode: 'sun', darkFrom: '19:00', darkTo: '07:00', nightDim: false });
+export const DEFAULTS = Object.freeze({ station: 'EMBR', platform: null, direction: null, timesPerRow: 3, theme: DEFAULT_THEME });
 export const STORAGE_KEY = 'bartBoard.settings.v1';
+export const THEME_LAST_KEY = 'bartBoard.theme.last';
 
-const KEYS = Object.keys(DEFAULTS);
+const REQUIRED = ['station', 'platform', 'direction', 'timesPerRow'];
+const OPTIONAL = ['theme'];
+const THEME_KEYS = Object.keys(DEFAULT_THEME);
+const THEME_MODES = ['sun', 'light', 'dark', 'schedule', 'system'];
+const TIME_RE = /^([01]\d|2[0-3]):(00|30)$/;
 
-/** Same rules as the app's validate(), minus the station list (the fake store is only a stand-in). */
-function validSettings(s) {
-  if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+function validTheme(t) {
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return false;
+  const keys = Object.keys(t);
+  if (keys.length !== THEME_KEYS.length || !keys.every((k) => THEME_KEYS.includes(k))) return false;
+  return THEME_MODES.includes(t.mode) &&
+    typeof t.darkFrom === 'string' && TIME_RE.test(t.darkFrom) &&
+    typeof t.darkTo === 'string' && TIME_RE.test(t.darkTo) &&
+    t.darkFrom !== t.darkTo &&
+    typeof t.nightDim === 'boolean';
+}
+
+/**
+ * Same rules as the app's validate(), minus the station list (the fake store is only a stand-in).
+ * The 4 v1 keys are required; `theme` is optional (strict sub-keys when present); unknown keys
+ * are rejected. Returns the copy the real server would return (theme filled in), or null.
+ */
+export function normalizeSettings(s) {
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
   const keys = Object.keys(s);
-  if (keys.length !== KEYS.length || !keys.every((k) => KEYS.includes(k))) return false;
-  return /^[A-Z0-9]{4}$/.test(s.station) &&
+  if (!REQUIRED.every((k) => keys.includes(k))) return null;
+  if (!keys.every((k) => REQUIRED.includes(k) || OPTIONAL.includes(k))) return null;
+  const ok = /^[A-Z0-9]{4}$/.test(s.station) &&
     (s.platform === null || (Number.isInteger(s.platform) && s.platform >= 1 && s.platform <= 9)) &&
     (s.direction === null || s.direction === 'North' || s.direction === 'South') &&
-    (s.timesPerRow === 2 || s.timesPerRow === 3);
+    (s.timesPerRow === 2 || s.timesPerRow === 3) &&
+    (!Object.hasOwn(s, 'theme') || validTheme(s.theme));
+  if (!ok) return null;
+  const { station, platform, direction, timesPerRow } = s;
+  return { station, platform, direction, timesPerRow, theme: { ...(s.theme ?? DEFAULT_THEME) } };
 }
 
 export const test = base.extend({
@@ -66,7 +93,9 @@ export const test = base.extend({
           const req = route.request();
           if (req.method() === 'GET') {
             store.gets++;
-            return route.fulfill({ json: { settings: store.settings, savedAt: store.savedAt } });
+            // Like the real server: a seeded copy is validated and returned with theme filled in.
+            const settings = store.settings === null ? null : normalizeSettings(store.settings);
+            return route.fulfill({ json: { settings, savedAt: settings ? store.savedAt : null } });
           }
           if (req.method() === 'PUT') {
             let body;
@@ -76,16 +105,42 @@ export const test = base.extend({
               return route.fulfill({ status: 400, json: { error: 'bad_request' } });
             }
             store.puts.push(body);
-            if (!validSettings(body)) return route.fulfill({ status: 400, json: { error: 'invalid_settings' } });
+            const settings = normalizeSettings(body);
+            if (!settings) return route.fulfill({ status: 400, json: { error: 'invalid_settings' } });
             store.writes++;
-            store.settings = body;
+            store.settings = settings;
             store.savedAt = new Date(Date.UTC(2026, 11, 7, 13, 0, store.writes)).toISOString();
-            return route.fulfill({ json: { settings: body, savedAt: store.savedAt } });
+            return route.fulfill({ json: { settings, savedAt: store.savedAt } });
           }
           return route.fulfill({ status: 405, json: { error: 'method_not_allowed' } });
         });
       }
       await use(store);
+    },
+    { auto: true },
+  ],
+
+  /**
+   * Opt-in, for checking that specs don't depend on the time of day (Phase 4 default theme is
+   * 'sun'): with UI_THEME_SHIFT_H=<hours> set, theme.js is served with resolveTheme's `now`
+   * shifted by that many hours, so the board resolves the theme as if it were that much later.
+   * Only the theme sees the shift; clocks, polling and data ages are unchanged. Off by default;
+   * the served file is unchanged when the variable is not set. Not for theme.spec.js.
+   */
+  themeShift: [
+    async ({ page }, use) => {
+      const hours = Number(process.env.UI_THEME_SHIFT_H ?? 0);
+      if (hours) {
+        await page.route('**/theme.js', async (route) => {
+          const res = await route.fetch();
+          const src = await res.text();
+          const sig = 'export function resolveTheme({ theme, now, coords, systemDark }) {';
+          if (!src.includes(sig)) throw new Error('UI_THEME_SHIFT_H: resolveTheme signature changed');
+          const patched = src.replace(sig, `${sig}\n  now = new Date((now instanceof Date ? now : new Date()).getTime() + ${hours * 3_600_000});`);
+          return route.fulfill({ response: res, body: patched });
+        });
+      }
+      await use(hours);
     },
     { auto: true },
   ],
@@ -174,10 +229,10 @@ export function dep(destination, line, minutes, cars = 8) {
   };
 }
 
-export function payload(platforms, { stale = false, ageSec = 5, name = 'San Francisco International Airport (SFO)', abbr = 'SFIA' } = {}) {
+export function payload(platforms, { stale = false, ageSec = 5, name = 'San Francisco International Airport (SFO)', abbr = 'SFIA', coords = null } = {}) {
   const now = Date.now();
   return {
-    station: { abbr, name },
+    station: coords ? { abbr, name, lat: coords.lat, lon: coords.lon } : { abbr, name },
     updatedAt: new Date(now - ageSec * 1000).toISOString(),
     serverTime: new Date(now).toISOString(),
     stale,

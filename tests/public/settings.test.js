@@ -9,11 +9,15 @@ import {
   DEFAULTS, STORAGE_KEY, validate, parseUrlOverrides, loadLocal, saveLocal, resolveStartup, effective,
   fold, matchStation,
 } from '../../public/settings.js';
+import { DEFAULT_THEME } from '../../public/theme.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 const load = (name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8'));
 
-const S = (extra = {}) => ({ station: 'MONT', platform: null, direction: null, timesPerRow: 3, ...extra });
+const S = (extra = {}) => ({ station: 'MONT', platform: null, direction: null, timesPerRow: 3, theme: { ...DEFAULT_THEME }, ...extra });
+/** A settings copy saved before Phase 4 (no theme). */
+const S4 = (extra = {}) => ({ station: 'MONT', platform: null, direction: null, timesPerRow: 3, ...extra });
+const TH = (extra = {}) => ({ ...DEFAULT_THEME, ...extra });
 
 /** In-memory Storage stand-in. */
 function memoryStorage(initial = {}) {
@@ -33,9 +37,13 @@ const throwing = {
 
 // ---------- DEFAULTS / validate ----------
 
-test('DEFAULTS are EMBR, all platforms, 3 times per row, and frozen', () => {
-  assert.deepEqual({ ...DEFAULTS }, { station: 'EMBR', platform: null, direction: null, timesPerRow: 3 });
+test('DEFAULTS are EMBR, all platforms, 3 times per row, the default theme, and frozen', () => {
+  assert.deepEqual({ ...DEFAULTS }, {
+    station: 'EMBR', platform: null, direction: null, timesPerRow: 3,
+    theme: { mode: 'sun', darkFrom: '19:00', darkTo: '07:00', nightDim: false },
+  });
   assert.ok(Object.isFrozen(DEFAULTS));
+  assert.ok(Object.isFrozen(DEFAULTS.theme));
   assert.equal(validate(DEFAULTS).ok, true);
 });
 
@@ -46,6 +54,35 @@ test('validate accepts good settings and returns a clean copy', () => {
     assert.deepEqual(v.settings, s);
     assert.notEqual(v.settings, s);
   }
+});
+
+test('validate: a 4-key copy (saved before Phase 4) gets DEFAULT_THEME', () => {
+  const v = validate(S4({ platform: 2 }));
+  assert.equal(v.ok, true);
+  assert.deepEqual(v.settings, S({ platform: 2 }));
+  assert.notEqual(v.settings.theme, DEFAULT_THEME);
+});
+
+test('validate accepts every theme mode and keeps the schedule times when the mode is not schedule', () => {
+  for (const mode of ['sun', 'light', 'dark', 'schedule', 'system']) {
+    const s = S({ theme: TH({ mode, darkFrom: '22:30', darkTo: '06:00', nightDim: true }) });
+    assert.deepEqual(validate(s), { ok: true, settings: s });
+  }
+  assert.equal(validate(S({ theme: TH({ darkFrom: '00:00', darkTo: '23:30' }) })).ok, true);
+});
+
+test('validate rejects each bad theme field', () => {
+  const { nightDim: _n, ...noNight } = DEFAULT_THEME;
+  const bad = [
+    TH({ mode: 'auto' }), TH({ mode: 'Light' }), TH({ mode: null }),
+    TH({ darkFrom: '19:15' }), TH({ darkFrom: '24:00' }), TH({ darkFrom: '7:00' }), TH({ darkFrom: 1900 }),
+    TH({ darkTo: '07:01' }), TH({ darkTo: '' }),
+    TH({ darkFrom: '07:00', darkTo: '07:00' }),
+    TH({ nightDim: 'false' }), TH({ nightDim: 0 }), TH({ nightDim: null }),
+    noNight, TH({ extra: 1 }),
+    null, 'dark', [], undefined,
+  ];
+  for (const theme of bad) assert.deepEqual(validate(S({ theme })), { ok: false }, JSON.stringify(theme));
 });
 
 test('validate rejects each bad field, unknown and missing keys, and non-objects', () => {
@@ -73,6 +110,16 @@ test('parseUrlOverrides reads valid values, any case', () => {
   assert.deepEqual(parseUrlOverrides(undefined), {});
 });
 
+test('parseUrlOverrides reads ?theme= as themeMode, any case; unknown modes are dropped', () => {
+  for (const mode of ['sun', 'light', 'dark', 'schedule', 'system']) {
+    assert.deepEqual(parseUrlOverrides(`?theme=${mode}`), { themeMode: mode });
+  }
+  assert.deepEqual(parseUrlOverrides('?theme=LIGHT&times=2'), { themeMode: 'light', timesPerRow: 2 });
+  assert.deepEqual(parseUrlOverrides('?theme=auto'), {});
+  assert.deepEqual(parseUrlOverrides('?theme='), {});
+  assert.deepEqual(parseUrlOverrides('?theme=night'), {});
+});
+
 test('parseUrlOverrides drops invalid platform/dir/times but passes any non-empty station through', () => {
   assert.deepEqual(parseUrlOverrides('?platform=0&dir=east&times=4'), {});
   assert.deepEqual(parseUrlOverrides('?platform=12&times=two&dir='), {});
@@ -85,6 +132,8 @@ test('parseUrlOverrides drops invalid platform/dir/times but passes any non-empt
 
 // ---------- loadLocal / saveLocal ----------
 
+const T0 = '2026-12-07T19:00:00.000Z';
+
 test('saveLocal then loadLocal round-trips under the v1 key', () => {
   const st = memoryStorage();
   const rec = { settings: S({ platform: 2 }), savedAt: '2026-12-07T20:00:00.000Z', pending: false };
@@ -93,6 +142,13 @@ test('saveLocal then loadLocal round-trips under the v1 key', () => {
   assert.deepEqual(loadLocal(st), rec);
   assert.equal(saveLocal(st, { settings: S(), savedAt: null, pending: true }), true);
   assert.deepEqual(loadLocal(st), { settings: S(), savedAt: null, pending: true });
+});
+
+test('loadLocal reads an old 4-key record with DEFAULT_THEME', () => {
+  const st = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S4({ timesPerRow: 2 }), savedAt: T0, pending: false }) });
+  assert.deepEqual(loadLocal(st), { settings: S({ timesPerRow: 2 }), savedAt: T0, pending: false });
+  const bad = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S({ theme: TH({ mode: 'x' }) }) }) });
+  assert.equal(loadLocal(bad), null);
 });
 
 test('loadLocal returns null for missing, corrupt or invalid records; bad savedAt becomes null', () => {
@@ -155,6 +211,20 @@ test('effective: defaults < saved < URL overrides', () => {
   assert.deepEqual(effective(S({ platform: 2 }), { direction: 'North' }), S({ direction: 'North' }));
   assert.deepEqual(effective(S({ direction: 'South' }), { platform: 1 }), S({ platform: 1 }));
   assert.deepEqual(effective(null, { station: 'ZZZZ' }).station, 'ZZZZ');
+});
+
+test('effective: a URL themeMode overrides theme.mode only', () => {
+  const saved = S({ theme: TH({ mode: 'schedule', darkFrom: '21:00', nightDim: true }) });
+  assert.deepEqual(effective(saved, { themeMode: 'light' }).theme, TH({ mode: 'light', darkFrom: '21:00', nightDim: true }));
+  assert.deepEqual(effective(null, { themeMode: 'dark' }).theme, TH({ mode: 'dark' }));
+  assert.deepEqual(effective(saved, {}).theme, saved.theme);
+  // The saved copy is never mutated.
+  assert.equal(saved.theme.mode, 'schedule');
+  assert.equal(DEFAULTS.theme.mode, 'sun');
+});
+
+test('resolveStartup adopts a 4-key server copy with DEFAULT_THEME', () => {
+  assert.deepEqual(resolveStartup(null, { settings: S4(), savedAt: T1 }), { action: 'adopt', settings: S(), savedAt: T1 });
 });
 
 test('effective: a URL station other than the saved one drops the saved filter', () => {

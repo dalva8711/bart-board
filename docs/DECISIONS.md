@@ -26,6 +26,13 @@
 | 2026-12-07 | URL overrides (`station`, `platform`, `dir`, `times`) apply for one page load and are never saved. A panel tap saves what's shown plus the change, then drops the query string | The board never jumps to a different station when you change something. |
 | 2026-12-07 | `--mock` keeps settings in memory | `npm run mock` and the UI tests never touch the real settings file. |
 | 2026-12-07 | Data age is computed as `(serverTime − updatedAt) + (now − receivedAt)` | Correct even when the iPad clock is off. |
+| 2026-12-08 | Settings gain an **optional** `theme` key `{ mode, darkFrom, darkTo, nightDim }`; a copy without it gets the default (Auto by sun, 19:00–07:00, night dim off). The storage key stays v1 | Copies saved before Phase 4 (localStorage, `data/settings.json`, a stale tab) keep working instead of being rejected and reverted. |
+| 2026-12-08 | Theme times are **Pacific** (`America/Los_Angeles`), like the clock | The board doesn't depend on the iPad's time zone setting. |
+| 2026-12-08 | Sunrise/sunset use the station's `lat`/`lon` sent with `/api/departures`; Embarcadero's coordinates are the fallback before the first payload | No extra request. Across BART, sunset differs by only a few minutes. |
+| 2026-12-08 | Night dim (lower-contrast palette) is **off by default**, and applies only with the dark theme, 23:00–05:00 | User choice. There's no web API for screen brightness. |
+| 2026-12-08 | Schedule times use −/+ buttons in **30-minute steps** | User choice. Big targets, and no native picker popping up inside Guided Access. |
+| 2026-12-08 | A small classic `theme-boot.js` in `<head>` paints the last theme before first load (flipped if its next change has passed) | No dark flash when a light-theme board reloads. |
+| 2026-12-08 | Request timeouts use a plain `setTimeout` that aborts the request's own `AbortController`, not `AbortSignal.timeout`/`any` | QA found the combined signal could be lost under load in WebKit, which stopped polling for good (~14 of 50 stress runs). |
 
 ## BART API notes (observed 2026-12-07)
 

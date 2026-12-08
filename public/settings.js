@@ -1,32 +1,44 @@
 // Pure settings logic: no DOM. Storage is passed in, so node --test can run it.
-// Contract: docs/phases/PHASE-3.md, "Settings object (v1)" and "Client: where settings come from".
+// Contract: docs/phases/PHASE-3.md, "Settings object (v1)" and "Client: where settings come from";
+// docs/phases/PHASE-4.md, "Settings: theme key" (optional on input, always in output).
+import { DEFAULT_THEME, THEME_MODES, validateTheme, isPlainObject } from './theme.js';
 
 export const STORAGE_KEY = 'bartBoard.settings.v1';
 
-export const DEFAULTS = Object.freeze({ station: 'EMBR', platform: null, direction: null, timesPerRow: 3 });
+// The storage key stays v1: records saved before Phase 4 have no `theme` and still load.
+export const DEFAULTS = Object.freeze({
+  station: 'EMBR', platform: null, direction: null, timesPerRow: 3, theme: DEFAULT_THEME,
+});
 
-const KEYS = Object.keys(DEFAULTS);
+const REQUIRED = ['station', 'platform', 'direction', 'timesPerRow'];
+const OPTIONAL = ['theme'];
 const STATION_RE = /^[A-Z0-9]{4}$/;
 const DIRECTIONS = ['North', 'South'];
 const TIMES = [2, 3];
 
-const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-
 /**
  * Same rules as the server's validateSettings, minus the station-list check.
- * All four keys are required; unknown keys are rejected.
+ * The four original keys are required; `theme` is optional (missing → DEFAULT_THEME, present →
+ * validated strictly). Unknown keys are rejected. The output always includes `theme`.
  * @returns {{ ok: true, settings: object } | { ok: false }}
  */
 export function validate(obj) {
   if (!isPlainObject(obj)) return { ok: false };
   const keys = Object.keys(obj);
-  if (keys.length !== KEYS.length || !keys.every((k) => KEYS.includes(k))) return { ok: false };
+  if (!REQUIRED.every((k) => keys.includes(k))) return { ok: false };
+  if (!keys.every((k) => REQUIRED.includes(k) || OPTIONAL.includes(k))) return { ok: false };
   const { station, platform, direction, timesPerRow } = obj;
   if (typeof station !== 'string' || !STATION_RE.test(station)) return { ok: false };
   if (platform !== null && !(Number.isInteger(platform) && platform >= 1 && platform <= 9)) return { ok: false };
   if (direction !== null && !DIRECTIONS.includes(direction)) return { ok: false };
   if (!TIMES.includes(timesPerRow)) return { ok: false };
-  return { ok: true, settings: { station, platform, direction, timesPerRow } };
+  let theme = { ...DEFAULT_THEME };
+  if (Object.hasOwn(obj, 'theme')) {
+    const t = validateTheme(obj.theme);
+    if (!t.ok) return { ok: false };
+    theme = t.theme;
+  }
+  return { ok: true, settings: { station, platform, direction, timesPerRow, theme } };
 }
 
 /**
@@ -34,7 +46,8 @@ export function validate(obj) {
  * The station is passed through trimmed and upper-cased (if non-empty), valid or not, so the
  * board can still show "Unknown station".
  * @param {string} search e.g. location.search
- * @returns {{ station?: string, platform?: number, direction?: string, timesPerRow?: number }}
+ * `?theme=sun|light|dark|schedule|system` sets `themeMode` (only theme.mode is overridden).
+ * @returns {{ station?: string, platform?: number, direction?: string, timesPerRow?: number, themeMode?: string }}
  */
 export function parseUrlOverrides(search) {
   let params;
@@ -53,6 +66,8 @@ export function parseUrlOverrides(search) {
   else if (dir === 'south') out.direction = 'South';
   const times = params.get('times')?.trim();
   if (times === '2' || times === '3') out.timesPerRow = Number(times);
+  const mode = params.get('theme')?.trim().toLowerCase();
+  if (mode && THEME_MODES.includes(mode)) out.themeMode = mode;
   return out;
 }
 
@@ -126,6 +141,7 @@ export function resolveStartup(local, server) {
  * What the board shows: defaults < saved < URL overrides.
  * The filter is one unit: if the URL sets platform or dir, the saved filter is ignored; if the
  * URL picks a different station, the saved filter is dropped (platform numbers differ).
+ * A URL `themeMode` replaces theme.mode only; the schedule times and nightDim stay saved ones.
  */
 export function effective(saved, overrides = {}) {
   const base = { ...DEFAULTS, ...(saved ?? {}) };
@@ -133,6 +149,8 @@ export function effective(saved, overrides = {}) {
   const out = { ...base };
   if (o.station !== undefined) out.station = o.station;
   if (o.timesPerRow !== undefined) out.timesPerRow = o.timesPerRow;
+  out.theme = { ...(base.theme ?? DEFAULT_THEME) };
+  if (o.themeMode !== undefined) out.theme.mode = o.themeMode;
   const urlFilter = o.platform !== undefined || o.direction !== undefined;
   if (urlFilter || out.station !== base.station) {
     out.platform = o.platform ?? null;
