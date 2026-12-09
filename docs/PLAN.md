@@ -1,7 +1,6 @@
 # BART Platform Board — Project Plan
 
-A self-hosted, live-updating BART departure board that runs on an always-on
-computer on the home network and is displayed full-screen on a spare iPad
+A live-updating BART departure board hosted on **Vercel** and displayed full-screen on a spare iPad
 locked in **Guided Access** mode.
 
 ---
@@ -19,7 +18,7 @@ locked in **Guided Access** mode.
 ## Non-goals (for now)
 
 - Trip planning, fares, maps.
-- Public internet exposure or user accounts — this is LAN-only.
+- User accounts or a write API. The board is on a public URL, but it's read-only: health, stations and departures. Settings live on the iPad. *(Was LAN-only until the Vercel prep, 2026-12-08.)*
 - Native iPad app. It is a web page in Safari (optionally added to the Home Screen).
 
 ---
@@ -27,18 +26,22 @@ locked in **Guided Access** mode.
 ## Architecture
 
 ```
-┌──────────────────────┐        LAN         ┌────────────────────────────┐        HTTPS       ┌───────────────┐
-│ iPad (Safari,        │  GET /api/...      │ Always-on computer         │  etd / stns / bsa  │ api.bart.gov  │
-│ Guided Access)       │ ─────────────────▶ │ Node server                │ ─────────────────▶ │ (BART legacy  │
-│                      │ ◀───────────────── │  • serves static UI        │ ◀───────────────── │  API, JSON)   │
-│ static HTML/CSS/JS   │  normalized JSON   │  • proxies + caches BART   │                    └───────────────┘
-└──────────────────────┘                    │  • holds API key           │
-                                            └────────────────────────────┘
+┌──────────────────────┐       HTTPS        ┌────────────────────────────────┐       HTTPS        ┌───────────────┐
+│ iPad (Safari,        │  GET /, /api/...   │ Vercel                         │  etd / stns / bsa  │ api.bart.gov  │
+│ Guided Access)       │ ─────────────────▶ │  • CDN serves public/ as-is    │ ─────────────────▶ │ (BART legacy  │
+│                      │ ◀───────────────── │  • Express function (/api/*):  │ ◀───────────────── │  API, JSON)   │
+│ static HTML/CSS/JS   │  normalized JSON   │    proxies + caches BART,      │                    └───────────────┘
+│ settings in          │                    │    holds the API key (env var) │
+│ localStorage         │                    └────────────────────────────────┘
+└──────────────────────┘
 ```
+
+Locally, `npm run dev` runs the same Express app (`server/index.js`), which also serves `public/`.
+On Vercel, the root `index.js` default-exports the app and `vercel.json` sets the region and static headers.
 
 **Why a small server instead of calling BART from the iPad directly?**
 
-- Keeps the API key off the client and in one `.env` file.
+- Keeps the API key off the client (`.env` locally, a Vercel environment variable in production).
 - One cached upstream request serves every screen (we can add a 2nd display later for free).
 - Normalizes BART's quirky JSON (e.g. `"minutes": "Leaving"`, single objects vs. arrays) into a clean shape the UI can trust.
 - The server can keep serving the last good data (marked stale) if BART hiccups.
@@ -51,15 +54,15 @@ locked in **Guided Access** mode.
 | Frontend | **Vanilla HTML + CSS + JS, no build step** | A display board doesn't need a framework. No bundler means fewer things to break and easy edits. |
 | Styling | CSS custom properties for theming | Dark/light is just swapping a token set. |
 | Tests | **Node test runner** (`node --test`) for server logic, **Playwright** for UI | Playwright MCP is used interactively by agents; Playwright test scripts make it repeatable. |
-| Process manager | Windows service via **NSSM** (or a Task Scheduler "at startup" task) | Auto-start on boot, auto-restart on crash, survives Windows Update reboots. |
+| Hosting | **Vercel** (Express zero-config, Fluid compute, region `sfo1`) | No home machine to keep awake, patched and reachable. Deploys on push to `main`. *(Replaced the Windows/NSSM plan, 2026-12-08.)* |
 
 ### Target environment (decided)
 
 | Item | Decision | Impact |
 |------|----------|--------|
 | **Display** | iPad Air, **iOS 27**, **landscape** | Modern Safari, so no old-browser workarounds needed: modern JS/CSS (`:has()`, nesting, container queries, Screen Wake Lock) is fine. The layout is built for landscape only. Primary test viewport is **1180×820** (11" Air), with **1366×1024** (13" Air) as a second size. |
-| **Server host** | **Windows desktop**, always on | Code must be cross-platform: no bash-only npm scripts, use `path.join`, PowerShell for ops scripts. Needs a Windows Firewall rule, and Windows must be set never to sleep. |
-| **Dev machine** | This Mac | Build and test here, then deploy to Windows with `git pull`. |
+| **Server host** | **Vercel** *(was a Windows desktop until 2026-12-08)* | No permanent disk, so the server keeps no files. `express.static` is ignored there (the CDN serves `public/`). npm scripts stay plain `node …`. |
+| **Dev machine** | This Mac | Build and test here, then push to `main` and Vercel deploys it (from Phase 7). |
 | **Theme default** | **Auto: dark from sunset to sunrise** | Sunrise and sunset are worked out locally from the selected station's coordinates. |
 | **Default station** | *TBD* | Picked on first launch in the settings panel. |
 
@@ -91,7 +94,6 @@ a phase's tasks, reviews the results, and runs the phase's acceptance checks.
 | **`bart-backend`** | Node server, BART API client, caching, normalization, error handling, server unit tests. | Read/Edit/Write, Bash, Context7 (Express/Node docs) |
 | **`board-ui`** | HTML/CSS/JS for the board, settings panel, themes, layout at iPad resolutions, old-Safari compatibility. | Read/Edit/Write, Bash, Context7 |
 | **`qa-playwright`** | Drives the running app with **Playwright MCP** at iPad viewports (portrait + landscape, light + dark), takes screenshots, checks console errors, simulates API failures, writes/updates Playwright test scripts. Reports findings, does not fix them. | Playwright MCP tools, Read, Bash |
-| **`ops-deploy`** (Phase 7) | Windows service (NSSM), firewall rule, LAN binding, logs, PowerShell update script, run-book. | Read/Edit/Write, Bash |
 
 Review: after each phase, run the built-in `/code-review` on the phase's diff before moving on.
 
@@ -159,7 +161,7 @@ Every phase goes through this cycle:
 - [x] Get a BART API key; confirm `etd` and `stns` calls work with `curl`; save real responses as fixtures (one daytime, one late night when trains are sparse). *(using public key; late-night fixture is hand-made until a real one is captured after ~1am)*
 - [x] Record the target environment (iPad Air / iOS 27 / landscape, Windows host) in `docs/DECISIONS.md`.
 - [x] Write `CLAUDE.md`: project purpose, the "no clutter" rule, landscape-only iPad target, "must run on Windows and macOS" (cross-platform scripts and paths), how to run, how to test, "never commit `.env`", and the **plan-before-every-phase rule** (see "Rule: plan before every phase" above) so it applies in every session.
-- [ ] Install Node LTS + Git on the Windows desktop now, so cross-platform problems show up early instead of in Phase 7. *(your step — pending)*
+- [x] ~~Install Node LTS + Git on the Windows desktop now, so cross-platform problems show up early instead of in Phase 7.~~ *(obsolete: hosting moved to Vercel)*
 - [x] Create the subagents (`bart-backend`, `board-ui`, `qa-playwright`) and skills (`run-board`, `bart-api`, `ipad-check`).
 - [x] Verify Playwright MCP works: open a placeholder page, resize to iPad, take a screenshot.
 - [x] Add a `/fewer-permission-prompts`-style allowlist for the common read-only commands so agents run smoothly.
@@ -237,7 +239,7 @@ shows the stale/offline indicator within one poll; zero console errors.
   - Number of departures per destination (2 or 3).
   - Theme settings (wired up in Phase 4). *(The section is added in Phase 4; no placeholder now.)*
   - "Done" closes the panel; auto-closes after 60 s of inactivity so the board never stays stuck on settings. *(Changes apply and save on every tap.)*
-- [x] Persist settings in `localStorage` **and** mirror them to the server (`GET/PUT /api/settings`, saved to a small JSON file) so a cleared Safari cache or a reboot doesn't lose the station. Server copy wins on first load if local is empty. *(`data/settings.json`; a newer server copy also wins.)*
+- [x] Persist settings in `localStorage` *(the server mirror below was removed in the Vercel prep, 2026-12-08: settings are per-device now)* **and** mirror them to the server (`GET/PUT /api/settings`, saved to a small JSON file) so a cleared Safari cache or a reboot doesn't lose the station. Server copy wins on first load if local is empty. *(`data/settings.json`; a newer server copy also wins.)*
 - [x] URL params override settings (handy for testing and bookmarks).
 
 **Acceptance:** Playwright MCP long-presses header → panel opens; choose a different station → board
@@ -274,7 +276,7 @@ screenshots of every viewport × theme.
   - Auto full-reload once a night (e.g. 03:30) to clear any memory build-up and pick up new frontend versions.
   - Server sends an app version in `/api/health`; client reloads itself when it changes (deploy without touching the iPad).
 - [x] Burn-in/ghosting care: a tiny periodic pixel shift of the layout (invisible to viewers).
-- [ ] Verify on the **actual iPad** in Guided Access for a few hours; note issues in `docs/DECISIONS.md`. *(deferred until the Windows host is set up; checklist in `docs/IPAD-SETUP.md`)*
+- [ ] Verify on the **actual iPad** in Guided Access for a few hours; note issues in `docs/DECISIONS.md`. *(deferred to Phase 7, against the Vercel URL; checklist in `docs/IPAD-SETUP.md`)*
 
 **Acceptance:** app runs overnight on the iPad without going blank; stopping and restarting the
 server recovers on its own; deploying a CSS change shows up on the iPad without touching it.
@@ -297,19 +299,25 @@ confirm the board still looks uncluttered.
 
 ---
 
-### Phase 7 — Deploy to the always-on computer
+### Phase 7 — Deploy to Vercel (last phase)
 
-**Owner:** `ops-deploy`
+**Owner:** main session (+ `bart-backend` for fixes) · **Verified by:** `qa-playwright` + a real-iPad check
 
-- [ ] Bind to `0.0.0.0` on a fixed port (e.g. 8080).
-- [ ] **Windows Firewall:** allow inbound TCP 8080 on the *Private* profile only (`New-NetFirewallRule ... -Profile Private`). Confirm the home Wi-Fi network is set to Private in Windows.
-- [ ] **Fixed address:** set a DHCP reservation for the desktop in the router and point the iPad at `http://192.168.x.x:8080`. (Windows `.local` names are not reliable from iOS, so don't depend on them.)
-- [ ] **Windows service:** register the server with **NSSM** (start at boot, restart on crash, stdout/stderr to log files with rotation). Fallback if you'd rather not install NSSM: a Task Scheduler task that runs "at startup, whether user is logged on or not" and restarts on failure.
-- [ ] **Power settings:** Sleep = Never and hibernate off. Set Windows Update active hours, and check the service comes back after an update reboot.
-- [ ] `scripts/update.ps1`: `git pull; npm ci; Restart-Service bart-board` (the iPad picks up the new version through the version check from Phase 5).
-- [ ] `docs/RUNBOOK.md`: how to start/stop, where logs are, how to change station without the iPad, how to set up Guided Access step-by-step, troubleshooting.
+The code was made Vercel-ready ahead of time (`docs/phases/VERCEL-PREP.md`): root `index.js` entry,
+`vercel.json` (region `sfo1`, `Cache-Control: no-cache`), build id from `VERCEL_DEPLOYMENT_ID`, no
+server-side files, and no `/api/settings`. This phase does the actual deploy.
 
-**Acceptance:** reboot the always-on computer → board on the iPad recovers by itself within a minute.
+- [ ] Import the GitHub repo into Vercel (Hobby). Framework preset: Express / Other, no build command.
+- [ ] Set `BART_API_KEY` for Production (and Preview, if previews are used). Never in the repo.
+- [ ] Check the Node version Vercel picked from `engines.node` (pin `"24.x"` if the build log warns).
+- [ ] Verify production: `/` serves the board, `/api/health` shows `build`, `/api/departures/EMBR` returns live data, `/api/settings` is a 404, and the key appears in no response.
+- [ ] A second deploy changes `build`, and an open board reloads by itself within about 5 min.
+- [ ] Optional: a custom domain.
+- [ ] iPad: open the Vercel URL, Add to Home Screen, set the station inside the app, Guided Access (`docs/IPAD-SETUP.md`).
+- [ ] Real-iPad check from Phase 5 against the Vercel URL.
+
+**Acceptance:** the iPad runs the board from the Vercel URL overnight; turning Wi-Fi off and on recovers by
+itself; pushing a CSS change shows up on the iPad without touching it.
 
 ---
 
@@ -327,13 +335,13 @@ confirm the board still looks uncluttered.
 
 | Risk | Mitigation |
 |------|------------|
-| Works on the Mac, breaks on Windows | Cross-platform rule in `CLAUDE.md`; install Node on Windows in Phase 0; run `npm test` on Windows before each phase is signed off. |
-| Windows sleeps, reboots for updates, or the firewall blocks the iPad | Power settings, NSSM auto-start, Private-profile firewall rule (Phase 7). |
+| Works locally, breaks on Vercel | No server-side files; JSON loaded with `import … with { type: 'json' }` so it's bundled; `express.static` only matters locally; Phase 7 verifies production. |
+| Public URL is found by others | It's read-only (no settings API). Worst case: extra BART calls on the public test key. |
+| Vercel cold starts reset the in-memory cache | One iPad polls ~4×/min; the client timeout and backoff absorb a slow first request. |
 | Playwright WebKit differs from real iPad Safari | Final checks on the real device in Phase 5. |
 | BART API outage / format change | Stale-data fallback, fixtures-based tests catch shape changes, GTFS-RT noted as plan B. |
-| iPad sleeps or Safari reloads the tab | Auto-Lock off + Guided Access, Home Screen mode, settings mirrored to server. |
+| iPad sleeps or Safari reloads the tab | Auto-Lock off + Guided Access, Home Screen mode; settings persist in `localStorage`. |
 | Settings gesture triggered by accident | Long-press threshold + auto-close timeout. |
-| Home IP changes | DHCP reservation in the router. |
 
 ## Open questions
 

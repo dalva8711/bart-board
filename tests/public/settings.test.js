@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { normalizeEtd } from '../../server/normalize.js';
 import { filterPlatforms, buildRows } from '../../public/model.js';
 import {
-  DEFAULTS, STORAGE_KEY, validate, parseUrlOverrides, loadLocal, saveLocal, resolveStartup, effective,
+  DEFAULTS, STORAGE_KEY, validate, parseUrlOverrides, loadLocal, saveLocal, effective,
   fold, matchStation,
 } from '../../public/settings.js';
 import { DEFAULT_THEME } from '../../public/theme.js';
@@ -132,73 +132,43 @@ test('parseUrlOverrides drops invalid platform/dir/times but passes any non-empt
 
 // ---------- loadLocal / saveLocal ----------
 
-const T0 = '2026-12-07T19:00:00.000Z';
-
-test('saveLocal then loadLocal round-trips under the v1 key', () => {
+test('saveLocal writes { settings } under the v1 key and loadLocal reads it back', () => {
   const st = memoryStorage();
-  const rec = { settings: S({ platform: 2 }), savedAt: '2026-12-07T20:00:00.000Z', pending: false };
-  assert.equal(saveLocal(st, rec), true);
-  assert.ok(st.data.has(STORAGE_KEY));
-  assert.deepEqual(loadLocal(st), rec);
-  assert.equal(saveLocal(st, { settings: S(), savedAt: null, pending: true }), true);
-  assert.deepEqual(loadLocal(st), { settings: S(), savedAt: null, pending: true });
+  assert.equal(saveLocal(st, { settings: S({ platform: 2 }) }), true);
+  assert.deepEqual(JSON.parse(st.data.get(STORAGE_KEY)), { settings: S({ platform: 2 }) });
+  assert.deepEqual(loadLocal(st), { settings: S({ platform: 2 }) });
+  // Only settings are written, whatever else the record carries.
+  assert.equal(saveLocal(st, { settings: S(), savedAt: '2026-12-07T20:00:00.000Z', pending: true }), true);
+  assert.deepEqual(JSON.parse(st.data.get(STORAGE_KEY)), { settings: S() });
+});
+
+test('loadLocal reads an old { settings, savedAt, pending } record and drops the extra fields', () => {
+  const old = { settings: S({ station: '12TH', timesPerRow: 2 }), savedAt: '2026-12-07T19:00:00.000Z', pending: true };
+  assert.deepEqual(loadLocal(memoryStorage({ [STORAGE_KEY]: JSON.stringify(old) })), { settings: old.settings });
+  const odd = { settings: S(), savedAt: 'yesterday', pending: 'yes' };
+  assert.deepEqual(loadLocal(memoryStorage({ [STORAGE_KEY]: JSON.stringify(odd) })), { settings: S() });
 });
 
 test('loadLocal reads an old 4-key record with DEFAULT_THEME', () => {
-  const st = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S4({ timesPerRow: 2 }), savedAt: T0, pending: false }) });
-  assert.deepEqual(loadLocal(st), { settings: S({ timesPerRow: 2 }), savedAt: T0, pending: false });
+  const st = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S4({ timesPerRow: 2 }), savedAt: '2026-12-07T19:00:00.000Z', pending: false }) });
+  assert.deepEqual(loadLocal(st), { settings: S({ timesPerRow: 2 }) });
   const bad = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S({ theme: TH({ mode: 'x' }) }) }) });
   assert.equal(loadLocal(bad), null);
 });
 
-test('loadLocal returns null for missing, corrupt or invalid records; bad savedAt becomes null', () => {
+test('loadLocal returns null for missing, corrupt or invalid records', () => {
   assert.equal(loadLocal(memoryStorage()), null);
   assert.equal(loadLocal(null), null);
   assert.equal(loadLocal(memoryStorage({ [STORAGE_KEY]: '{not json' })), null);
   assert.equal(loadLocal(memoryStorage({ [STORAGE_KEY]: '"x"' })), null);
   assert.equal(loadLocal(memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S({ station: 'bad' }) }) })), null);
-  const rec = loadLocal(memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S(), savedAt: 'yesterday', pending: 'yes' }) }));
-  assert.deepEqual(rec, { settings: S(), savedAt: null, pending: false });
+  assert.equal(loadLocal(memoryStorage({ [STORAGE_KEY]: JSON.stringify(S()) })), null); // bare settings, no wrapper
 });
 
 test('storage that throws never breaks loadLocal/saveLocal', () => {
   assert.equal(loadLocal(throwing), null);
-  assert.equal(saveLocal(throwing, { settings: S(), savedAt: null, pending: true }), false);
+  assert.equal(saveLocal(throwing, { settings: S() }), false);
   assert.equal(saveLocal(null, { settings: S() }), false);
-});
-
-// ---------- resolveStartup ----------
-
-const T1 = '2026-12-07T20:00:00.000Z';
-const T2 = '2026-12-07T21:00:00.000Z';
-
-test('resolveStartup: local empty -> adopt the server copy (or keep defaults if the server has none)', () => {
-  assert.deepEqual(resolveStartup(null, { settings: S(), savedAt: T1 }), { action: 'adopt', settings: S(), savedAt: T1 });
-  assert.deepEqual(resolveStartup(null, { settings: null, savedAt: null }), { action: 'keep', retry: false });
-  assert.deepEqual(resolveStartup(null, { settings: S({ station: 'x' }), savedAt: T1 }), { action: 'keep', retry: false });
-});
-
-test('resolveStartup: local pending -> push local, even if the server copy is newer', () => {
-  const local = { settings: S({ station: '12TH' }), savedAt: T1, pending: true };
-  assert.deepEqual(resolveStartup(local, { settings: S(), savedAt: T2 }), { action: 'push', settings: local.settings });
-  assert.deepEqual(resolveStartup(local, { settings: null, savedAt: null }), { action: 'push', settings: local.settings });
-});
-
-test('resolveStartup: server newer -> adopt; server older or same -> keep', () => {
-  const local = { settings: S({ station: '12TH' }), savedAt: T1, pending: false };
-  assert.deepEqual(resolveStartup(local, { settings: S(), savedAt: T2 }), { action: 'adopt', settings: S(), savedAt: T2 });
-  assert.deepEqual(resolveStartup({ ...local, savedAt: T2 }, { settings: S(), savedAt: T1 }), { action: 'keep', retry: false });
-  assert.deepEqual(resolveStartup(local, { settings: S(), savedAt: T1 }), { action: 'keep', retry: false });
-  // Never synced locally but not pending (e.g. an older record): the server copy wins.
-  assert.deepEqual(resolveStartup({ ...local, savedAt: null }, { settings: S(), savedAt: T1 }).action, 'adopt');
-  // Server has nothing: keep local.
-  assert.deepEqual(resolveStartup(local, { settings: null, savedAt: null }), { action: 'keep', retry: false });
-});
-
-test('resolveStartup: server unreachable -> keep local and retry', () => {
-  assert.deepEqual(resolveStartup({ settings: S(), savedAt: T1, pending: false }, null), { action: 'keep', retry: true });
-  assert.deepEqual(resolveStartup({ settings: S(), savedAt: null, pending: true }, null), { action: 'keep', retry: true });
-  assert.deepEqual(resolveStartup(null, null), { action: 'keep', retry: true });
 });
 
 // ---------- effective ----------
@@ -221,10 +191,6 @@ test('effective: a URL themeMode overrides theme.mode only', () => {
   // The saved copy is never mutated.
   assert.equal(saved.theme.mode, 'schedule');
   assert.equal(DEFAULTS.theme.mode, 'sun');
-});
-
-test('resolveStartup adopts a 4-key server copy with DEFAULT_THEME', () => {
-  assert.deepEqual(resolveStartup(null, { settings: S4(), savedAt: T1 }), { action: 'adopt', settings: S(), savedAt: T1 });
 });
 
 test('effective: a URL station other than the saved one drops the saved filter', () => {

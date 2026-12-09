@@ -5,7 +5,6 @@ import {
   toMinutes, fromMinutes, formatHHMM, stepTime,
 } from '../../public/theme.js';
 import { sunTimes } from '../../public/sun.js';
-import { validateTheme as serverValidateTheme, DEFAULT_THEME as SERVER_DEFAULT_THEME } from '../../server/settings.js';
 
 const TH = (extra = {}) => ({ ...DEFAULT_THEME, ...extra });
 const MIN = 60_000;
@@ -30,36 +29,36 @@ test('validateTheme rejects bad fields, missing and unknown keys', () => {
   ]) assert.deepEqual(validateTheme(t), { ok: false }, JSON.stringify(t));
 });
 
-test('client and server theme validators agree (the server is the authority)', () => {
-  assert.deepEqual({ ...DEFAULT_THEME }, { ...SERVER_DEFAULT_THEME });
+test('validateTheme edge cases: JSON-style objects only, strict times, exact keys', () => {
   const nullProto = Object.assign(Object.create(null), DEFAULT_THEME);
   class Theme { constructor() { Object.assign(this, DEFAULT_THEME); } }
   const { nightDim: _n, ...missing } = DEFAULT_THEME;
-  const cases = [
+  const valid = [
     ...THEME_MODES.map((mode) => TH({ mode })),
     TH({ darkFrom: '00:00', darkTo: '23:30' }), TH({ darkFrom: '23:30', darkTo: '00:00' }),
     TH({ darkFrom: '12:00', darkTo: '12:30' }), TH({ nightDim: true }),
+    nullProto,
+  ];
+  const invalid = [
     TH({ darkFrom: '19:15' }), TH({ darkFrom: '24:00' }), TH({ darkFrom: '7:00' }), TH({ darkTo: '07:00:00' }),
     TH({ darkFrom: ' 19:00' }), TH({ darkFrom: 1900 }), TH({ darkFrom: '07:00' }),
     TH({ mode: 'auto' }), TH({ mode: 'SUN' }), TH({ mode: '' }),
     TH({ nightDim: 'false' }), TH({ nightDim: 0 }), TH({ nightDim: null }),
     missing, TH({ extra: 1 }), { ...missing, extra: false }, {},
     null, undefined, [], [DEFAULT_THEME], 'sun', 42, true,
-    nullProto, new Theme(), new Date(),
+    new Theme(), new Date(),
+    // JSON.parse makes "__proto__" an own key: a 5th, unknown key.
     JSON.parse('{"__proto__":{"x":1},"mode":"sun","darkFrom":"19:00","darkTo":"07:00","nightDim":false}'),
     JSON.parse('{"__proto__":null,"mode":"sun","darkFrom":"19:00","darkTo":"07:00"}'),
   ];
-  for (const t of cases) {
-    const client = validateTheme(t);
-    const server = serverValidateTheme(t);
-    const label = (() => { try { return JSON.stringify(t) ?? String(t); } catch { return String(t); } })();
-    assert.equal(client.ok, server !== null, `validity differs for ${label}`);
-    if (client.ok) assert.deepEqual(client.theme, server, label);
+  const label = (t) => { try { return JSON.stringify(t) ?? String(t); } catch { return String(t); } };
+  for (const t of valid) {
+    const r = validateTheme(t);
+    assert.equal(r.ok, true, label(t));
+    assert.deepEqual(r.theme, { mode: t.mode, darkFrom: t.darkFrom, darkTo: t.darkTo, nightDim: t.nightDim }, label(t));
+    assert.equal(Object.getPrototypeOf(r.theme), Object.prototype, label(t));
   }
-  // Sanity: the list has both outcomes.
-  assert.ok(cases.some((t) => validateTheme(t).ok));
-  assert.equal(validateTheme(nullProto).ok, true);
-  assert.equal(validateTheme(new Theme()).ok, false);
+  for (const t of invalid) assert.deepEqual(validateTheme(t), { ok: false }, label(t));
 });
 
 // ---------- Pacific time ----------

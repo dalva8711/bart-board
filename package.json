@@ -2,7 +2,7 @@
   "name": "bart-board",
   "version": "0.1.0",
   "private": true,
-  "description": "Live BART platform board for an iPad in Guided Access, served from a home computer.",
+  "description": "Live BART platform board for an iPad in Guided Access, hosted on Vercel.",
   "type": "module",
   "engines": {
     "node": ">=24"

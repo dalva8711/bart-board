@@ -126,6 +126,29 @@ test('stations unreachable at boot: bundled snapshot keeps validation working', 
   assert.equal((await s.get('/api/departures/ZZZZ')).res.status, 404);
 });
 
+test('snapshot fallback gives the same full list on every request', async () => {
+  const s = await start();
+  s.stationsImpl = () => { throw new BartError('network'); };
+  const first = (await s.get('/api/stations')).body;
+  const second = (await s.get('/api/stations')).body;
+  assert.equal(first.stations.length, 50);
+  assert.deepEqual(second, first);
+  assert.equal(typeof first.stations[0].lat, 'number');
+});
+
+test('/api/settings is gone: GET and PUT are JSON 404 not_found', async () => {
+  const s = await start();
+  const port = new URL((await s.get('/api/health')).res.url).port;
+  const get = await s.get('/api/settings');
+  assert.equal(get.res.status, 404);
+  assert.deepEqual(get.body, { error: 'not_found' });
+  const put = await fetch(`http://127.0.0.1:${port}/api/settings`, {
+    method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ station: 'EMBR' }),
+  });
+  assert.equal(put.status, 404);
+  assert.deepEqual(await put.json(), { error: 'not_found' });
+});
+
 test('unknown /api path is JSON 404', async () => {
   const s = await start();
   const { res, body } = await s.get('/api/foo');

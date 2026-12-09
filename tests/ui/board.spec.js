@@ -1,6 +1,6 @@
 // Phase 2 board specs. Runs in WebKit at both iPad Air landscape sizes (see playwright.config.js)
 // against the mock server on 8181. Any stub data lives only in tests/ui; the app never invents data.
-// Fixtures (console guard, request tracking, the per-test /api/settings fake) live in helpers.js.
+// Fixtures (console guard, request tracking, the no-/api/settings guard) live in helpers.js.
 import {
   test, expect, API, POLL_MS, advance, openWithClock, COLORS, dep, payload,
   stressPlatforms, overloadPlatforms, expectNoOverflow, expectFontFloor,

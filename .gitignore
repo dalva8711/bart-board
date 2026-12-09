@@ -6,4 +6,6 @@ screenshots/
 .playwright-mcp/
 .DS_Store
 .claude/settings.local.json
+# legacy: the old server settings file (removed in the Vercel prep); safe to delete locally
 /data/
+.vercel/

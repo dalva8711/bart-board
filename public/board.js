@@ -1,7 +1,7 @@
 // Board page: settings, polling loop, rendering, fit-to-screen, clock and footer.
 // All API text goes through textContent; line colors only through safeColor (in buildRows).
 import { buildRows, filterPlatforms, formatTime, dataAgeMs, freshness, formatAge, formatClock } from './model.js';
-import { DEFAULTS, parseUrlOverrides, loadLocal, saveLocal, resolveStartup, effective, validate } from './settings.js';
+import { DEFAULTS, parseUrlOverrides, loadLocal, saveLocal, effective, validate } from './settings.js';
 import { initPanel } from './panel.js';
 import { resolveTheme, FALLBACK_COORDS } from './theme.js';
 import { backoffDelay, isNightlyReloadDue, pixelShift, PIXEL_STEP_MS, HEALTH_MS, HEALTH_TIMEOUT_MS } from './kiosk.js';
@@ -9,8 +9,6 @@ import { backoffDelay, isNightlyReloadDue, pixelShift, PIXEL_STEP_MS, HEALTH_MS,
 const POLL_MS = 15_000;
 const FETCH_TIMEOUT_MS = 12_000;
 const TICK_MS = 1_000;
-const SETTINGS_TIMEOUT_MS = 12_000;
-const SETTINGS_RETRY_MS = 60_000;
 const STATION_RE = /^[A-Z0-9]{4}$/;
 
 const $ = (id) => document.getElementById(id);
@@ -25,20 +23,20 @@ const els = {
 };
 
 // ---------- Settings ----------
-// defaults < saved (localStorage, synced with the server) < URL overrides (this load only).
+// defaults < saved (localStorage, this device only) < URL overrides (this load only).
 // See docs/phases/PHASE-3.md, "Client: where settings come from".
 
 function getStorage() {
   try {
     return window.localStorage;
   } catch {
-    return null; // storage disabled: the board works from the server copy or defaults
+    return null; // storage disabled: the board works from defaults
   }
 }
 const storage = getStorage();
 
 let overrides = parseUrlOverrides(location.search);
-let local = loadLocal(storage); // { settings, savedAt, pending } | null
+let local = loadLocal(storage); // { settings } | null
 let settings = effective(local?.settings ?? null, overrides);
 
 const state = {
@@ -105,7 +103,6 @@ async function poll() {
     onFailure(result.kind);
   }
   update();
-  if (result.kind !== 'offline') retrySettings(); // our server answered
   if (state.pollDue && !state.stopped) {
     state.pollDue = false;
     poll();
@@ -619,7 +616,7 @@ new ResizeObserver(() => {
   if (state.view === 'board' && Math.abs(els.header.offsetHeight - fittedHeaderHeight) > 0.5) scheduleRefit();
 }).observe(els.header);
 
-// ---------- Settings: panel changes and server sync ----------
+// ---------- Settings: panel changes ----------
 
 /** Applies new saved settings (and the current overrides) to the board. */
 function applySaved(rec) {
@@ -640,7 +637,7 @@ function applySaved(rec) {
 }
 
 /**
- * A tap in the panel: drop URL overrides, save locally as pending, push to the server.
+ * A tap in the panel: drop URL overrides, save to localStorage and apply.
  * Saves what the board is showing plus the change, except when the shown station is unknown or
  * unsaveable: then the stored settings plus the change (an unknown station is never saved).
  */
@@ -654,125 +651,8 @@ function changeSettings(patch) {
     overrides = {};
     history.replaceState(history.state, '', location.pathname + location.hash);
   }
-  applySaved({ settings: v.settings, savedAt: local?.savedAt ?? null, pending: true });
-  pushSettings();
+  applySaved({ settings: v.settings });
 }
-
-// The last copy the server accepted (PUT 200 or adopted from GET). A record that isn't pending
-// was synced or adopted, or is an old record from before syncing existed.
-let confirmed = local && !local.pending ? local : null;
-
-let putting = false; // at most one PUT at a time
-
-/**
- * Sends the local copy while it is pending, one PUT at a time. If `local` changed while a PUT
- * was out, the latest copy is sent next, so the server never ends up with an older copy and a
- * newer savedAt. A network/timeout/5xx failure leaves `pending` set for a later retry.
- */
-async function pushSettings() {
-  if (putting) return; // the running loop picks up the latest local when its PUT finishes
-  putting = true;
-  try {
-    while (local?.pending) {
-      const sent = local;
-      const r = await putOnce(sent.settings);
-      if (r.kind === 'failed') return;
-      if (r.kind === 'ok') confirmed = { settings: sent.settings, savedAt: r.savedAt, pending: false };
-      if (local !== sent) continue; // changed meanwhile: send the latest
-      if (r.kind === 'ok') {
-        local = confirmed;
-        saveLocal(storage, local);
-      } else {
-        // The server refuses this copy (e.g. a station it doesn't know): retrying won't help.
-        // Go back to the last accepted copy (or defaults) so a reload doesn't bring it back.
-        applySaved(confirmed ?? { settings: { ...DEFAULTS }, savedAt: null, pending: false });
-      }
-    }
-  } finally {
-    putting = false;
-  }
-}
-
-/** @returns {Promise<{ kind: 'ok', savedAt: string|null } | { kind: 'rejected' } | { kind: 'failed' }>} */
-async function putOnce(body) {
-  const controller = new AbortController();
-  const cancelTimeout = armTimeout(controller, SETTINGS_TIMEOUT_MS);
-  try {
-    const res = await fetch('/api/settings', {
-      method: 'PUT',
-      cache: 'no-store',
-      headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify(body),
-      signal: controller.signal,
-    });
-    if (res.ok) {
-      const json = await res.json();
-      const savedAt = typeof json?.savedAt === 'string' && Number.isFinite(Date.parse(json.savedAt)) ? json.savedAt : null;
-      return { kind: 'ok', savedAt };
-    }
-    if (res.status >= 400 && res.status < 500) return { kind: 'rejected' };
-    return { kind: 'failed' };
-  } catch {
-    return { kind: 'failed' };
-  } finally {
-    cancelTimeout();
-  }
-}
-
-let synced = false; // the startup GET has been answered and acted on
-let syncing = false;
-
-/** Startup sync with GET /api/settings, per resolveStartup. Retried until the server answers. */
-async function syncSettings() {
-  if (syncing) return;
-  syncing = true;
-  try {
-    const before = local;
-    let server = null;
-    const controller = new AbortController();
-    const cancelTimeout = armTimeout(controller, SETTINGS_TIMEOUT_MS);
-    try {
-      const res = await fetch('/api/settings', {
-        cache: 'no-store',
-        headers: { Accept: 'application/json' },
-        signal: controller.signal,
-      });
-      if (res.ok) {
-        const body = await res.json();
-        server = { settings: body?.settings ?? null, savedAt: body?.savedAt ?? null };
-      }
-    } catch {
-      server = null;
-    } finally {
-      cancelTimeout();
-    }
-    if (server === null) return; // keep local; retried later
-    synced = true;
-    // A panel tap happened meanwhile: its own PUT carries the latest copy.
-    if (local !== before) return;
-    const decision = resolveStartup(local, server);
-    if (decision.action === 'adopt') {
-      confirmed = { settings: decision.settings, savedAt: decision.savedAt, pending: false };
-      applySaved(confirmed);
-    } else if (decision.action === 'push') {
-      pushSettings();
-    }
-  } finally {
-    syncing = false;
-  }
-}
-
-/**
- * Retries a failed startup sync or a pending save. Called after any response from our own
- * server (it is up, even if BART isn't) and on a slow timer, so it also happens in the unknown
- * or waiting states. At most one sync or PUT is ever in flight.
- */
-function retrySettings() {
-  if (syncing || putting) return;
-  if (!synced) syncSettings();
-  else if (local?.pending) pushSettings();
-}
-setInterval(retrySettings, SETTINGS_RETRY_MS);
 
 // ---------- Kiosk: self-healing reloads, wake lock, pixel shift, gestures ----------
 // See docs/phases/PHASE-5.md. Every reload happens only right after a successful /api/health,
@@ -933,13 +813,12 @@ const panel = initPanel({
   onTheme: (patch) => changeSettings({ theme: { ...settings.theme, ...patch } }),
 });
 
-// Render from local/URL settings right away; the server sync runs alongside the first poll.
+// Render from local/URL settings right away.
 setInterval(() => {
   update();
   checkNightly();
 }, TICK_MS);
 switchStation(state.station);
-syncSettings();
 applyShift();
 requestWakeLock();
 checkHealth();

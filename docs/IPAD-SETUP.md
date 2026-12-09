@@ -1,17 +1,18 @@
 # iPad setup (kiosk run-book)
 
-How to set up the iPad Air (iOS 27, landscape) as an always-on board. Do this once the server is
-running on the Windows desktop (Phase 7), or on the Mac with `HOST=0.0.0.0` in `.env` for a test run.
+How to set up the iPad Air (iOS 27, landscape) as an always-on board. Do this once the board is
+deployed to Vercel (Phase 7). For a test run before that, use the Mac with `HOST=0.0.0.0` in `.env`
+and open `http://<mac-ip>:8080` from the same Wi-Fi.
 
 ## 1. Open the board
-1. Put the iPad on the same Wi-Fi as the server.
-2. In Safari, open `http://<server-ip>:8080` (the computer's LAN address, e.g. `192.168.1.20`).
+1. Connect the iPad to any Wi-Fi with internet access.
+2. In Safari, open the board's Vercel address, `https://<project>.vercel.app` (or your custom domain).
 3. Check that departures show up.
 
 ## 2. Add to Home Screen (full screen, no Safari bars)
 1. Tap **Share**, then **Add to Home Screen**. The name is pre-filled as **BART**. Tap **Add**.
 2. From now on, open the board from the **BART** icon, not from Safari. It opens full screen with no address bar.
-3. The Home Screen app always opens plain `/` (URL overrides like `?station=` are dropped) and has its own storage, separate from Safari. It gets the station from the server's saved settings. If the station looks wrong, set it once with the settings long-press inside the app.
+3. The Home Screen app always opens plain `/` (URL overrides like `?station=` are dropped) and has its own storage, separate from Safari. Settings are saved **only on the device**, so a fresh Home Screen app starts on Embarcadero. **Set the station once with the settings long-press inside the app** (not in Safari). If Safari's website data is ever cleared, do it again.
 
 ## 3. Keep the screen on
 - **Settings → Display & Brightness → Auto-Lock → Never.**
@@ -31,17 +32,17 @@ To leave Guided Access: triple-click and enter the passcode.
 
 ## 5. Using the board
 - **Settings:** press and hold anywhere on the screen for 1.5 s.
-- The board recovers by itself: if the server restarts, it retries (2 s, 4 s, 8 s … up to every 60 s) and shows a red footer until it's back.
-- It reloads itself at **03:30** every night, and within about 5 minutes of a deploy (a new version on the server). It reloads only when the server is reachable, so it never lands on a "cannot connect" page.
+- The board recovers by itself: if the board's server can't be reached (Wi-Fi down, Vercel hiccup), it retries (2 s, 4 s, 8 s … up to every 60 s) and shows a red footer until it's back.
+- It reloads itself at **03:30** every night, and within about 5 minutes of a deploy (every Vercel deploy is a new version). It reloads only when the server is reachable, so it never lands on a "cannot connect" page.
 - The layout moves by a pixel or two every few minutes, to prevent burn-in. That's intentional.
 
-## Real-iPad check (Phase 5 sign-off)
+## Real-iPad check (Phase 5 sign-off, done in Phase 7 against the Vercel URL)
 Leave it running for a few hours (ideally overnight) and confirm:
 - [ ] Opens full screen from the Home Screen icon. The icon looks right.
 - [ ] Pinch, double-tap, pull-down and text selection do nothing. The long-press opens settings.
 - [ ] The screen stays on for hours in Guided Access.
-- [ ] Stop the server for a minute: the red "Offline" footer appears, the last data stays, and it recovers by itself after a restart.
-- [ ] Change a CSS file on the server and restart it: the iPad shows the change within about 5 minutes without being touched.
+- [ ] Turn the iPad's Wi-Fi off for a minute (from Control Center before starting Guided Access, or turn the router off): the red "Offline" footer appears, the last data stays, and it recovers by itself when Wi-Fi is back.
+- [ ] Push a small CSS change to `main` and wait for the Vercel deploy: the iPad shows the change within about 5 minutes without being touched.
 - [ ] It's still running the next morning (after the 03:30 reload).
 
 Write any issues in `docs/DECISIONS.md`.

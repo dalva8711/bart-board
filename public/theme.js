@@ -15,7 +15,7 @@ const DAY_MIN = 1440;
 const NIGHT_FROM = 23 * 60; // night palette window, Pacific: [23:00, 05:00)
 const NIGHT_TO = 5 * 60;
 
-/** Same as the server: a JSON-style object (prototype Object.prototype or null). */
+/** A JSON-style object (prototype Object.prototype or null). */
 export function isPlainObject(v) {
   if (v === null || typeof v !== 'object' || Array.isArray(v)) return false;
   const proto = Object.getPrototypeOf(v);
@@ -23,8 +23,8 @@ export function isPlainObject(v) {
 }
 
 /**
- * Same rules as the server's validateTheme: exactly the 4 keys, a known mode, "HH:00"/"HH:30"
- * times (24 h) that differ, and a boolean nightDim.
+ * Exactly the 4 keys, a known mode, "HH:00"/"HH:30" times (24 h) that differ, and a boolean
+ * nightDim.
  * @returns {{ ok: true, theme: object } | { ok: false }}
  */
 export function validateTheme(t) {

@@ -1,6 +1,7 @@
 // Pure settings logic: no DOM. Storage is passed in, so node --test can run it.
-// Contract: docs/phases/PHASE-3.md, "Settings object (v1)" and "Client: where settings come from";
-// docs/phases/PHASE-4.md, "Settings: theme key" (optional on input, always in output).
+// Contract: docs/phases/PHASE-3.md, "Settings object (v1)"; docs/phases/PHASE-4.md, "Settings:
+// theme key" (optional on input, always in output); docs/phases/VERCEL-PREP.md (localStorage only,
+// stored record is { settings }).
 import { DEFAULT_THEME, THEME_MODES, validateTheme, isPlainObject } from './theme.js';
 
 export const STORAGE_KEY = 'bartBoard.settings.v1';
@@ -17,7 +18,7 @@ const DIRECTIONS = ['North', 'South'];
 const TIMES = [2, 3];
 
 /**
- * Same rules as the server's validateSettings, minus the station-list check.
+ * Shape check only (no station-list check: an unknown station shows "Unknown station").
  * The four original keys are required; `theme` is optional (missing → DEFAULT_THEME, present →
  * validated strictly). Unknown keys are rejected. The output always includes `theme`.
  * @returns {{ ok: true, settings: object } | { ok: false }}
@@ -71,11 +72,11 @@ export function parseUrlOverrides(search) {
   return out;
 }
 
-const isIso = (v) => typeof v === 'string' && Number.isFinite(Date.parse(v));
-
 /**
- * Reads { settings, savedAt, pending } from storage. Returns null if missing, invalid, or if
- * storage throws (private mode, disabled storage).
+ * Reads the stored record and returns { settings }. Older records ({ settings, savedAt, pending },
+ * from when settings were mirrored on the server) still load; the extra fields are ignored.
+ * Returns null if missing, invalid, or if storage throws (private mode, disabled storage).
+ * @returns {{ settings: object } | null}
  */
 export function loadLocal(storage) {
   let raw;
@@ -93,48 +94,18 @@ export function loadLocal(storage) {
   }
   if (!isPlainObject(rec)) return null;
   const v = validate(rec.settings);
-  if (!v.ok) return null;
-  return { settings: v.settings, savedAt: isIso(rec.savedAt) ? rec.savedAt : null, pending: rec.pending === true };
+  return v.ok ? { settings: v.settings } : null;
 }
 
-/** Writes the record. Returns false (never throws) if storage is unavailable or full. */
+/** Writes { settings }. Returns false (never throws) if storage is unavailable or full. */
 export function saveLocal(storage, rec) {
   try {
     if (!storage) return false;
-    storage.setItem(STORAGE_KEY, JSON.stringify({
-      settings: rec.settings,
-      savedAt: rec.savedAt ?? null,
-      pending: rec.pending === true,
-    }));
+    storage.setItem(STORAGE_KEY, JSON.stringify({ settings: rec.settings }));
     return true;
   } catch {
     return false;
   }
-}
-
-/**
- * Decides what to do once GET /api/settings has answered (or failed).
- * Only server-assigned savedAt values are compared, so a wrong iPad clock can't make an old
- * setting win.
- * @param {{ settings, savedAt, pending } | null} local from loadLocal
- * @param {{ settings, savedAt } | null} server the GET body, or null if the server was unreachable
- * @returns {{ action: 'adopt', settings: object, savedAt: string|null }
- *         | { action: 'push', settings: object }
- *         | { action: 'keep', retry: boolean }}
- */
-export function resolveStartup(local, server) {
-  if (!server) return { action: 'keep', retry: true };
-  const v = validate(server.settings);
-  const serverCopy = v.ok ? { settings: v.settings, savedAt: isIso(server.savedAt) ? server.savedAt : null } : null;
-
-  if (!local) {
-    return serverCopy ? { action: 'adopt', ...serverCopy } : { action: 'keep', retry: false };
-  }
-  if (local.pending) return { action: 'push', settings: local.settings };
-  if (serverCopy?.savedAt && (!local.savedAt || Date.parse(serverCopy.savedAt) > Date.parse(local.savedAt))) {
-    return { action: 'adopt', ...serverCopy };
-  }
-  return { action: 'keep', retry: false };
 }
 
 /**

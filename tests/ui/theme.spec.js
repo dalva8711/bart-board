@@ -39,20 +39,14 @@ async function openAt(page, api, at, url = '/') {
   await api.settle();
 }
 
-/** Seeds localStorage (first navigation only), like a board that saved `settings` earlier. */
-async function seedLocal(page, settings, { pending = false } = {}) {
-  const rec = { settings, savedAt: '2026-12-01T00:00:00.000Z', pending };
+/** Seeds localStorage (first navigation only) with the record a panel tap writes: { settings }. */
+async function seedLocal(page, settings) {
+  const rec = { settings };
   await page.addInitScript(([k, v]) => {
     if (sessionStorage.getItem('__seeded')) return;
     sessionStorage.setItem('__seeded', '1');
     localStorage.setItem(k, v);
   }, [STORAGE_KEY, JSON.stringify(rec)]);
-}
-
-/** The same copy in localStorage and the (fake) server store, so startup has nothing to adopt. */
-async function seedBoth(page, store, settings) {
-  await seedLocal(page, settings);
-  store.seed(settings, '2026-12-01T00:00:00.000Z');
 }
 
 const readLocal = (page) => page.evaluate((k) => JSON.parse(localStorage.getItem(k) ?? 'null'), STORAGE_KEY);
@@ -75,7 +69,8 @@ async function expectTheme(page, theme, { night = false } = {}) {
 }
 
 const bodyBg = (page) => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-const lastPut = (store) => store.puts.at(-1);
+/** The settings in the stored record (what the last panel tap saved), or undefined. */
+const savedSettings = async (page) => (await readLocal(page))?.settings;
 
 // ---------- WCAG contrast ----------
 
@@ -195,7 +190,7 @@ test.describe('departures payload', () => {
 });
 
 test.describe('each mode', () => {
-  test('Light and Dark from the sheet: data-theme and body background follow, PUT carries the mode', async ({ page, api, settingsStore }) => {
+  test('Light and Dark from the sheet: data-theme and body background follow, saved settings carry the mode', async ({ page, api }) => {
     await openAt(page, api, '2026-12-07T21:30:00-08:00'); // after sunset: Auto (sun) is dark
     await expectTheme(page, 'dark');
     expect(await bodyBg(page)).toBe(BLACK);
@@ -206,27 +201,26 @@ test.describe('each mode', () => {
     await expect(page.locator('.theme-option[data-mode="light"]')).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.theme-option[data-mode="sun"]')).toHaveAttribute('aria-pressed', 'false');
     await expect.poll(() => bodyBg(page)).toBe(WHITE); // real time: the 600 ms fade must finish
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: th({ mode: 'light' }) }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: th({ mode: 'light' }) }));
     await expect(page.locator('#settings-theme-status')).toHaveText('Always light');
     await page.locator('.theme-option[data-mode="dark"]').click();
     await expectTheme(page, 'dark');
     await expect.poll(() => bodyBg(page)).toBe(BLACK);
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: th({ mode: 'dark' }) }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: th({ mode: 'dark' }) }));
     await expect(page.locator('#settings-theme-status')).toHaveText('Always dark');
     await expect(html(page)).toHaveAttribute('data-theme', 'dark');
   });
 
   // Phase 3 decision 2: a panel tap with overrides active saves what is shown plus the change.
-  test('?theme=light overrides for one load and is not saved; a panel tap drops the query and saves what is shown', async ({ page, api, settingsStore }) => {
+  test('?theme=light overrides for one load and is not saved; a panel tap drops the query and saves what is shown', async ({ page, api }) => {
     await openAt(page, api, '2026-12-07T21:30:00-08:00', '/?theme=light');
     await expectTheme(page, 'light');
     expect(await bodyBg(page)).toBe(WHITE);
-    expect(settingsStore.puts).toEqual([]);
     expect(await readLocal(page)).toBeNull();
     await openPanel(page);
     await expect(page.locator('.theme-option[data-mode="light"]')).toHaveAttribute('aria-pressed', 'true');
     await page.locator('.times-option[data-times="2"]').click();
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ timesPerRow: 2, theme: th({ mode: 'light' }) }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ timesPerRow: 2, theme: th({ mode: 'light' }) }));
     expect(new URL(page.url()).search).toBe('');
     await page.clock.runFor(1000);
     await expectTheme(page, 'light');
@@ -246,9 +240,9 @@ test.describe('each mode', () => {
     await expectTheme(page, 'light'); // Auto (sun) at noon
   });
 
-  test('System: follows prefers-color-scheme, light -> dark within 1 s without a reload', async ({ page, settingsStore }) => {
+  test('System: follows prefers-color-scheme, light -> dark within 1 s without a reload', async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'light' });
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'system' }) }));
+    await seedLocal(page, s({ theme: th({ mode: 'system' }) }));
     await page.goto('/');
     await expectTheme(page, 'light');
     await page.evaluate(() => { window.__sameDocument = true; });
@@ -259,7 +253,7 @@ test.describe('each mode', () => {
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme), { timeout: 1000, intervals: [50] }).toBe('light');
   });
 
-  test('System from the sheet: status says it follows the iPad', async ({ page, api, settingsStore }) => {
+  test('System from the sheet: status says it follows the iPad', async ({ page, api }) => {
     await page.emulateMedia({ colorScheme: 'dark' });
     await openAt(page, api, '2026-12-07T12:00:00-08:00');
     await expectTheme(page, 'light');
@@ -267,15 +261,15 @@ test.describe('each mode', () => {
     await page.locator('.theme-option[data-mode="system"]').click();
     await expectTheme(page, 'dark');
     await expect(page.locator('#settings-theme-status')).toHaveText(/^Following the iPad setting/);
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: th({ mode: 'system' }) }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: th({ mode: 'system' }) }));
   });
 });
 
 test.describe('schedule', () => {
   const sched = th({ mode: 'schedule', darkFrom: '19:00', darkTo: '07:00' });
 
-  test('19:00-07:00: light at 18:59, dark at 19:00', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: sched }));
+  test('19:00-07:00: light at 18:59, dark at 19:00', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: sched }));
     await openAt(page, api, '2026-12-07T18:59:00-08:00');
     await expectTheme(page, 'light');
     await advance(page, api, 59_000); // 18:59:59
@@ -284,8 +278,8 @@ test.describe('schedule', () => {
     await expectTheme(page, 'dark');
   });
 
-  test('19:00-07:00 crosses midnight: dark at 23:59, still dark after 00:00, light at 07:00', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: sched }));
+  test('19:00-07:00 crosses midnight: dark at 23:59, still dark after 00:00, light at 07:00', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: sched }));
     await openAt(page, api, '2026-12-07T23:59:30-08:00');
     await expectTheme(page, 'dark');
     await advance(page, api, 60_000); // 00:00:30 on Dec 8
@@ -297,29 +291,29 @@ test.describe('schedule', () => {
     await expectTheme(page, 'light');
   });
 
-  test('06:59 -> dark, 07:00 -> light (fresh load)', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: sched }));
+  test('06:59 -> dark, 07:00 -> light (fresh load)', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: sched }));
     await openAt(page, api, '2026-12-08T06:59:00-08:00');
     await expectTheme(page, 'dark');
     await advance(page, api, 60_000);
     await expectTheme(page, 'light');
   });
 
-  test('a range that does not cross midnight (09:00-17:00)', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'schedule', darkFrom: '09:00', darkTo: '17:00' }) }));
+  test('a range that does not cross midnight (09:00-17:00)', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ mode: 'schedule', darkFrom: '09:00', darkTo: '17:00' }) }));
     await openAt(page, api, '2026-12-08T16:59:30-08:00');
     await expectTheme(page, 'dark');
     await advance(page, api, 31_000);
     await expectTheme(page, 'light');
   });
 
-  test('steppers: + on From -> 7:30 PM and - on Until -> 6:30 AM, each saved in the PUT body', async ({ page, api, settingsStore }) => {
+  test('steppers: + on From -> 7:30 PM and - on Until -> 6:30 AM, each saved locally', async ({ page, api }) => {
     await openAt(page, api, '2026-12-07T12:00:00-08:00');
     await openPanel(page);
     await expect(page.locator('#settings-schedule')).toBeHidden();
     await page.locator('.theme-option[data-mode="schedule"]').click();
     await expect(page.locator('#settings-schedule')).toBeVisible();
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: sched }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: sched }));
     await expect(page.locator('#settings-dark-from')).toHaveText('7:00 PM');
     await expect(page.locator('#settings-dark-to')).toHaveText('7:00 AM');
     await expect(page.locator('#settings-theme-status')).toHaveText('Light now · dark at 7:00 PM');
@@ -330,45 +324,45 @@ test.describe('schedule', () => {
     }
     await page.locator('.schedule-step[data-field="darkFrom"][data-step="30"]').click();
     await expect(page.locator('#settings-dark-from')).toHaveText('7:30 PM');
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: { ...sched, darkFrom: '19:30' } }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: { ...sched, darkFrom: '19:30' } }));
     await page.locator('.schedule-step[data-field="darkTo"][data-step="-30"]').click();
     await expect(page.locator('#settings-dark-to')).toHaveText('6:30 AM');
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: { ...sched, darkFrom: '19:30', darkTo: '06:30' } }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: { ...sched, darkFrom: '19:30', darkTo: '06:30' } }));
     await expect(page.locator('#settings-theme-status')).toHaveText('Light now · dark at 7:30 PM');
     // Leaving Schedule hides the row but keeps the times.
     await page.locator('.theme-option[data-mode="light"]').click();
     await expect(page.locator('#settings-schedule')).toBeHidden();
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: { ...sched, mode: 'light', darkFrom: '19:30', darkTo: '06:30' } }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: { ...sched, mode: 'light', darkFrom: '19:30', darkTo: '06:30' } }));
   });
 
-  test('Until + at 11:30 PM wraps to 12:00 AM', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'schedule', darkFrom: '06:30', darkTo: '23:30' }) }));
+  test('Until + at 11:30 PM wraps to 12:00 AM', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ mode: 'schedule', darkFrom: '06:30', darkTo: '23:30' }) }));
     await openAt(page, api, '2026-12-07T12:00:00-08:00');
     await openPanel(page);
     await page.locator('.schedule-step[data-field="darkTo"][data-step="30"]').click();
     await expect(page.locator('#settings-dark-to')).toHaveText('12:00 AM');
-    await expect.poll(() => lastPut(settingsStore)?.theme.darkTo).toBe('00:00');
+    await expect.poll(async () => (await savedSettings(page))?.theme.darkTo).toBe('00:00');
   });
 
-  test('a step that would make From equal Until skips one more step (both directions)', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'schedule', darkFrom: '06:30', darkTo: '07:00' }) }));
+  test('a step that would make From equal Until skips one more step (both directions)', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ mode: 'schedule', darkFrom: '06:30', darkTo: '07:00' }) }));
     await openAt(page, api, '2026-12-07T12:00:00-08:00');
     await openPanel(page);
     await page.locator('.schedule-step[data-field="darkFrom"][data-step="30"]').click();
     await expect(page.locator('#settings-dark-from')).toHaveText('7:30 AM');
-    await expect.poll(() => lastPut(settingsStore)?.theme).toEqual(th({ mode: 'schedule', darkFrom: '07:30', darkTo: '07:00' }));
+    await expect.poll(async () => (await savedSettings(page))?.theme).toEqual(th({ mode: 'schedule', darkFrom: '07:30', darkTo: '07:00' }));
     await page.locator('.schedule-step[data-field="darkTo"][data-step="30"]').click();
     await expect(page.locator('#settings-dark-to')).toHaveText('8:00 AM');
-    await expect.poll(() => lastPut(settingsStore)?.theme).toEqual(th({ mode: 'schedule', darkFrom: '07:30', darkTo: '08:00' }));
+    await expect.poll(async () => (await savedSettings(page))?.theme).toEqual(th({ mode: 'schedule', darkFrom: '07:30', darkTo: '08:00' }));
   });
 
-  test('From - at 12:00 AM wraps to 11:30 PM', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'schedule', darkFrom: '00:00', darkTo: '07:00' }) }));
+  test('From - at 12:00 AM wraps to 11:30 PM', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ mode: 'schedule', darkFrom: '00:00', darkTo: '07:00' }) }));
     await openAt(page, api, '2026-12-07T12:00:00-08:00');
     await openPanel(page);
     await page.locator('.schedule-step[data-field="darkFrom"][data-step="-30"]').click();
     await expect(page.locator('#settings-dark-from')).toHaveText('11:30 PM');
-    await expect.poll(() => lastPut(settingsStore)?.theme.darkFrom).toBe('23:30');
+    await expect.poll(async () => (await savedSettings(page))?.theme.darkFrom).toBe('23:30');
   });
 });
 
@@ -510,8 +504,8 @@ test.describe('night palette', () => {
     await expectTheme(page, 'dark', { night: false });
   });
 
-  test('on: data-night at 23:30, gone at 05:00', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'dark', nightDim: true }) }));
+  test('on: data-night at 23:30, gone at 05:00', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ mode: 'dark', nightDim: true }) }));
     await openAt(page, api, '2026-12-07T23:30:00-08:00');
     await expectTheme(page, 'dark', { night: true });
     await page.clock.pauseAt(new Date('2026-12-08T04:59:00-08:00').getTime());
@@ -521,32 +515,32 @@ test.describe('night palette', () => {
     await expectTheme(page, 'dark', { night: false });
   });
 
-  test('on: starts at 23:00 (Auto sun, dark after sunset)', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ nightDim: true }) }));
+  test('on: starts at 23:00 (Auto sun, dark after sunset)', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ nightDim: true }) }));
     await openAt(page, api, '2026-12-07T22:59:30-08:00');
     await expectTheme(page, 'dark', { night: false });
     await advance(page, api, 31_000);
     await expectTheme(page, 'dark', { night: true });
   });
 
-  test('on: never in the light theme', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'light', nightDim: true }) }));
+  test('on: never in the light theme', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ mode: 'light', nightDim: true }) }));
     await openAt(page, api, '2026-12-07T23:30:00-08:00');
     await expectTheme(page, 'light', { night: false });
   });
 
-  test('toggle from the sheet: On applies at once and is saved; Off removes it', async ({ page, api, settingsStore }) => {
+  test('toggle from the sheet: On applies at once and is saved; Off removes it', async ({ page, api }) => {
     await openAt(page, api, '2026-12-07T23:30:00-08:00');
     await openPanel(page);
     await expect(page.locator('.night-option[data-night="off"]')).toHaveAttribute('aria-pressed', 'true');
     await page.locator('.night-option[data-night="on"]').click();
     await expectTheme(page, 'dark', { night: true });
     await expect(page.locator('.night-option[data-night="on"]')).toHaveAttribute('aria-pressed', 'true');
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: th({ nightDim: true }) }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: th({ nightDim: true }) }));
     await expect(page.locator('#settings-theme-status')).toHaveText(/^Dark now · dimmed · light at \d{1,2}:\d{2} AM$/);
     await page.locator('.night-option[data-night="off"]').click();
     await expectTheme(page, 'dark', { night: false });
-    await expect.poll(() => lastPut(settingsStore)).toEqual(s({ theme: th({ nightDim: false }) }));
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: th({ nightDim: false }) }));
   });
 });
 
@@ -557,8 +551,8 @@ test.describe('contrast (WCAG, computed styles)', () => {
     { name: 'night', at: '2026-12-07T23:30:00-08:00', url: '/', theme: 'dark', night: true, seed: th({ mode: 'dark', nightDim: true }) },
   ];
   for (const v of variants) {
-    test(`${v.name}: text tokens >= 4.5:1, rendered board and sheet text pass`, async ({ page, api, settingsStore }, info) => {
-      if (v.seed) await seedBoth(page, settingsStore, s({ theme: v.seed }));
+    test(`${v.name}: text tokens >= 4.5:1, rendered board and sheet text pass`, async ({ page, api }, info) => {
+      if (v.seed) await seedLocal(page, s({ theme: v.seed }));
       await openAt(page, api, v.at, v.url);
       await expectTheme(page, v.theme, { night: v.night });
       const { tokens, ratios } = await tokenRatios(page);
@@ -589,44 +583,46 @@ test.describe('contrast (WCAG, computed styles)', () => {
 });
 
 test.describe('persistence', () => {
-  test('choose Light, reload: light again from localStorage (server copy wiped)', async ({ page, api, settingsStore }) => {
+  test('choose Light, reload: light again from localStorage', async ({ page, api }) => {
     await openAt(page, api, '2026-12-07T21:30:00-08:00');
     await openPanel(page);
     await page.locator('.theme-option[data-mode="light"]').click();
-    await expect.poll(async () => (await readLocal(page))?.pending).toBe(false);
-    expect((await readLocal(page)).settings).toEqual(s({ theme: th({ mode: 'light' }) }));
-    settingsStore.seed(null);
+    await expect.poll(() => readLocal(page)).toEqual({ settings: s({ theme: th({ mode: 'light' }) }) });
     await page.reload();
     await api.settle();
     await page.clock.runFor(1000);
     await expectTheme(page, 'light');
   });
 
-  test('choose Light, clear localStorage, reload: light again from the server copy', async ({ page, api, settingsStore }) => {
+  test('choose Light, clear localStorage, reload: back on the default Auto (sun), nothing from the server', async ({ page, api }) => {
     await openAt(page, api, '2026-12-07T21:30:00-08:00');
     await openPanel(page);
     await page.locator('.theme-option[data-mode="light"]').click();
-    await expect.poll(() => settingsStore.writes).toBe(1);
+    await expect.poll(() => savedSettings(page)).toEqual(s({ theme: th({ mode: 'light' }) }));
     await page.evaluate(() => localStorage.clear());
     await page.reload();
     await api.settle();
     await page.clock.runFor(1000);
-    await expectTheme(page, 'light');
-    await expect.poll(async () => (await readLocal(page))?.settings).toEqual(s({ theme: th({ mode: 'light' }) }));
+    await expectTheme(page, 'dark'); // Auto (sun) after sunset
+    expect(await readLocal(page)).toBeNull();
   });
 
-  test('a 4-key copy saved before Phase 4 still loads, with the default theme', async ({ page, api, settingsStore }) => {
+  test('a 4-key copy saved before Phase 4 (old record format) still loads, with the default theme', async ({ page, api }) => {
     const old = { station: 'MONT', platform: null, direction: null, timesPerRow: 2 };
-    await seedLocal(page, old);
-    settingsStore.seed(old, '2026-12-01T00:00:00.000Z');
+    const oldRec = { settings: old, savedAt: '2026-12-01T00:00:00.000Z', pending: false };
+    await page.addInitScript(([k, v]) => {
+      if (sessionStorage.getItem('__seeded')) return;
+      sessionStorage.setItem('__seeded', '1');
+      localStorage.setItem(k, v);
+    }, [STORAGE_KEY, JSON.stringify(oldRec)]);
     await openAt(page, api, '2026-12-07T21:30:00-08:00');
     await expect(page.locator('#station-name')).toHaveText('Montgomery St.');
     await expectTheme(page, 'dark'); // DEFAULT_THEME: Auto (sun), after sunset
-    expect(settingsStore.puts).toEqual([]);
+    expect(await readLocal(page), 'not rewritten on load').toEqual(oldRec);
     await openPanel(page);
     await expect(page.locator('.theme-option[data-mode="sun"]')).toHaveAttribute('aria-pressed', 'true');
     await page.locator('.theme-option[data-mode="light"]').click();
-    await expect.poll(() => lastPut(settingsStore)).toEqual({ ...old, theme: th({ mode: 'light' }) });
+    await expect.poll(() => readLocal(page)).toEqual({ settings: { ...old, theme: th({ mode: 'light' }) } });
   });
 });
 
@@ -655,8 +651,8 @@ test.describe('no clutter', () => {
 });
 
 test.describe('sheet layout', () => {
-  test('Done is visible and not covered with the Schedule row shown; the controls column scrolls', async ({ page, api, settingsStore }) => {
-    await seedBoth(page, settingsStore, s({ theme: th({ mode: 'schedule' }) }));
+  test('Done is visible and not covered with the Schedule row shown; the controls column scrolls', async ({ page, api }) => {
+    await seedLocal(page, s({ theme: th({ mode: 'schedule' }) }));
     await openAt(page, api, '2026-12-07T12:00:00-08:00');
     await openPanel(page);
     await expect(page.locator('#settings-schedule')).toBeVisible();

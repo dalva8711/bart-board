@@ -6,15 +6,14 @@ import { fileURLToPath } from 'node:url';
 import { createCache } from './cache.js';
 import { normalizeEtd, normalizeStations } from './normalize.js';
 import { liveSource, mockSource } from './sources.js';
-import { validateSettings } from './settings.js';
-import { createMemoryStore, createSettingsStore } from './settings-store.js';
+// Static JSON imports (not readFileSync + computed paths) so Vercel's bundler always includes them.
+import pkg from '../package.json' with { type: 'json' };
+import stationsSnapshot from './data/stations.json' with { type: 'json' };
 
 const rootDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const { version } = JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
+const { version } = pkg;
 const defaultPublicDir = path.join(rootDir, 'public');
 const defaultFixturesDir = path.join(rootDir, 'tests', 'fixtures');
-const snapshotPath = path.join(rootDir, 'server', 'data', 'stations.json');
-const defaultSettingsFile = path.join(rootDir, 'data', 'settings.json');
 
 const ETD_TTL_MS = 20_000;
 const STATIONS_TTL_MS = 24 * 60 * 60 * 1000;
@@ -48,19 +47,25 @@ export function computeBuild(dir) {
   return hash.digest('hex').slice(0, 12);
 }
 
+/** Build id on Vercel: the first 12 hex chars of sha256(deployment id), new on every deploy. */
+export function deploymentBuild(id) {
+  return createHash('sha256').update(String(id)).digest('hex').slice(0, 12);
+}
+
 /**
- * Builds the Express app. Kept separate from index.js so tests can start it on a random port.
+ * Builds the Express app without listening. server/index.js listens locally; the root index.js
+ * default-exports it for Vercel. Tests start it on a random port.
  * @param {{
  *   mock?: boolean,
  *   source?: { etd(abbr: string): Promise<object>, stations(): Promise<object> },
  *   apiKey?: string,
  *   now?: () => number,
  *   fixturesDir?: string,
- *   settingsStore?: { read(): Promise<object>, write(settings: object): Promise<object> },
- *   settingsFile?: string,
  *   publicDir?: string,
- * }} options  `source` and `now` exist so tests can inject fakes. Without `settingsStore`, mock mode
- *   keeps settings in memory and live mode uses the file store at `settingsFile` (default data/settings.json).
+ *   deploymentId?: string,
+ * }} options  `source`, `now` and `deploymentId` exist so tests can inject fakes. When
+ *   `deploymentId` (default `VERCEL_DEPLOYMENT_ID`, else `VERCEL_GIT_COMMIT_SHA`) is set, the health `build` comes from
+ *   it, because public/ is not readable inside a Vercel function; otherwise from hashing `publicDir`.
  */
 export function createApp({
   mock = false,
@@ -68,13 +73,12 @@ export function createApp({
   apiKey,
   now = Date.now,
   fixturesDir = defaultFixturesDir,
-  settingsStore,
-  settingsFile = defaultSettingsFile,
   publicDir = defaultPublicDir,
+  // The commit SHA is a fallback so a deploy still changes `build` if the deployment id is ever missing.
+  deploymentId = process.env.VERCEL_DEPLOYMENT_ID || process.env.VERCEL_GIT_COMMIT_SHA,
 } = {}) {
-  const build = computeBuild(publicDir);
+  const build = deploymentId ? deploymentBuild(deploymentId) : computeBuild(publicDir);
   const upstream = source ?? (mock ? mockSource(fixturesDir) : liveSource({ apiKey }));
-  const store = settingsStore ?? (mock ? createMemoryStore({ now }) : createSettingsStore({ file: settingsFile, now }));
   const health = { lastSuccessAt: null, lastErrorAt: null, lastError: null };
 
   // Records upstream outcome for /api/health. Only short codes are kept, never messages or URLs.
@@ -99,8 +103,8 @@ export function createApp({
       const r = await stationsCache.get('stations', () => tracked(async () => normalizeStations(await upstream.stations())));
       return { stations: r.value, updatedAt: new Date(r.fetchedAt).toISOString() };
     } catch {
-      const snapshot = JSON.parse(readFileSync(snapshotPath, 'utf8'));
-      return { stations: normalizeStations(snapshot), updatedAt: null };
+      // normalizeStations builds new objects, so callers never share or mutate the imported snapshot.
+      return { stations: normalizeStations(stationsSnapshot), updatedAt: null };
     }
   }
 
@@ -138,26 +142,6 @@ export function createApp({
     });
   });
 
-  async function stationAbbrs() {
-    const { stations } = await getStations();
-    return new Set(stations.map((s) => s.abbr));
-  }
-
-  app.get('/api/settings', async (req, res) => {
-    const { settings, savedAt } = await store.read();
-    // A stored copy that no longer validates (hand-edited, station removed) is treated as absent.
-    const checked = settings === null ? { ok: false } : validateSettings(settings, await stationAbbrs());
-    if (!checked.ok) return res.json({ settings: null, savedAt: null });
-    res.json({ settings: checked.settings, savedAt });
-  });
-
-  app.put('/api/settings', express.json({ limit: '2kb' }), async (req, res) => {
-    const checked = validateSettings(req.body, await stationAbbrs());
-    if (!checked.ok) return res.status(400).json({ error: 'invalid_settings' });
-    const { settings, savedAt } = await store.write(checked.settings);
-    res.json({ settings, savedAt });
-  });
-
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'not_found' });
   });
@@ -165,18 +149,15 @@ export function createApp({
   // no-cache: Safari always revalidates (ETag) so a reload picks up a deploy, module imports included.
   app.use(express.static(publicDir, { setHeaders: (res) => res.setHeader('Cache-Control', 'no-cache') }));
 
-  // Express 5 forwards rejected async handlers here. Log only the error name, never details
-  // (body-parser errors carry the raw body, so it must never be logged).
+  // Express 5 forwards rejected async handlers here. Log only the error name, never details.
+  // No route parses a request body (the API is read-only since the Vercel prep).
   app.use((err, req, res, next) => {
     console.error(`request failed: ${err?.name ?? 'Error'}`);
     if (res.headersSent) return next(err);
-    if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'bad_request' });
-    if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'too_large' });
     const status = err?.status ?? err?.statusCode;
     if (Number.isInteger(status) && status >= 400 && status < 500) {
-      // Keep the real 4xx status (e.g. 415 charset.unsupported) but a generic body.
-      if (status === 413) return res.status(413).json({ error: 'too_large' });
-      return res.status(status).json({ error: status === 415 ? 'unsupported' : 'bad_request' });
+      // Keep the real 4xx status but a generic body.
+      return res.status(status).json({ error: 'bad_request' });
     }
     res.status(500).json({ error: 'internal' });
   });

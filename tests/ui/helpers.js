@@ -1,14 +1,11 @@
 // Shared Playwright fixtures and helpers for tests/ui/*.spec.js. Not a spec file itself.
 //
-// Settings isolation (Phase 3): every spec shares one mock server on 8181 whose settings store is
-// in memory, so a PUT from one spec would leak into every other spec that loads `/` with empty
-// localStorage. The auto `settingsStore` fixture therefore routes /api/settings for every page to
-// a per-test fake store. Only a spec that sets `test.use({ realSettings: true })` talks to the real
-// server store (see the "real server store" describe block in settings.spec.js).
+// Settings (Vercel prep): settings live only in the page's localStorage (`bartBoard.settings.v1`,
+// written as { settings }). The server has no /api/settings any more, and the auto
+// `noSettingsRequests` fixture fails any test whose pages request it.
 import { test as base, expect } from '@playwright/test';
 
 export const API = '**/api/departures/*';
-export const SETTINGS_API = '**/api/settings';
 export const POLL_MS = 15_000;
 /** Phase 4: what a settings copy without `theme` (saved before Phase 4) reads back as. */
 export const DEFAULT_THEME = Object.freeze({ mode: 'sun', darkFrom: '19:00', darkTo: '07:00', nightDim: false });
@@ -16,47 +13,7 @@ export const DEFAULTS = Object.freeze({ station: 'EMBR', platform: null, directi
 export const STORAGE_KEY = 'bartBoard.settings.v1';
 export const THEME_LAST_KEY = 'bartBoard.theme.last';
 
-const REQUIRED = ['station', 'platform', 'direction', 'timesPerRow'];
-const OPTIONAL = ['theme'];
-const THEME_KEYS = Object.keys(DEFAULT_THEME);
-const THEME_MODES = ['sun', 'light', 'dark', 'schedule', 'system'];
-const TIME_RE = /^([01]\d|2[0-3]):(00|30)$/;
-
-function validTheme(t) {
-  if (!t || typeof t !== 'object' || Array.isArray(t)) return false;
-  const keys = Object.keys(t);
-  if (keys.length !== THEME_KEYS.length || !keys.every((k) => THEME_KEYS.includes(k))) return false;
-  return THEME_MODES.includes(t.mode) &&
-    typeof t.darkFrom === 'string' && TIME_RE.test(t.darkFrom) &&
-    typeof t.darkTo === 'string' && TIME_RE.test(t.darkTo) &&
-    t.darkFrom !== t.darkTo &&
-    typeof t.nightDim === 'boolean';
-}
-
-/**
- * Same rules as the app's validate(), minus the station list (the fake store is only a stand-in).
- * The 4 v1 keys are required; `theme` is optional (strict sub-keys when present); unknown keys
- * are rejected. Returns the copy the real server would return (theme filled in), or null.
- */
-export function normalizeSettings(s) {
-  if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
-  const keys = Object.keys(s);
-  if (!REQUIRED.every((k) => keys.includes(k))) return null;
-  if (!keys.every((k) => REQUIRED.includes(k) || OPTIONAL.includes(k))) return null;
-  const ok = /^[A-Z0-9]{4}$/.test(s.station) &&
-    (s.platform === null || (Number.isInteger(s.platform) && s.platform >= 1 && s.platform <= 9)) &&
-    (s.direction === null || s.direction === 'North' || s.direction === 'South') &&
-    (s.timesPerRow === 2 || s.timesPerRow === 3) &&
-    (!Object.hasOwn(s, 'theme') || validTheme(s.theme));
-  if (!ok) return null;
-  const { station, platform, direction, timesPerRow } = s;
-  return { station, platform, direction, timesPerRow, theme: { ...(s.theme ?? DEFAULT_THEME) } };
-}
-
 export const test = base.extend({
-  /** Set to true (test.use) to let /api/settings reach the real mock-server store. */
-  realSettings: [false, { option: true }],
-
   /**
    * Every spec collects console errors and page errors and fails on any of them.
    * A spec may allow the browser's own "Failed to load resource" line, and only for the
@@ -72,50 +29,24 @@ export const test = base.extend({
   ],
 
   /**
-   * Per-test fake for GET/PUT /api/settings. seed() sets what GET returns; puts holds every PUT
-   * body. savedAt values are deterministic and increase with each write.
+   * Settings are localStorage-only: no page in the test's context may request /api/settings
+   * (any method, any query string). Records every such request and fails the test at the end.
    */
-  settingsStore: [
-    async ({ page, realSettings }, use) => {
-      const store = {
-        settings: null,
-        savedAt: null,
-        puts: [],
-        gets: 0,
-        writes: 0,
-        seed(settings, savedAt = '2026-12-07T12:00:00.000Z') {
-          store.settings = settings;
-          store.savedAt = settings ? savedAt : null;
-        },
+  noSettingsRequests: [
+    async ({ context }, use) => {
+      const seen = [];
+      const isSettings = (url) => {
+        try {
+          return new URL(url).pathname.replace(/\/+$/, '') === '/api/settings';
+        } catch {
+          return false;
+        }
       };
-      if (!realSettings) {
-        await page.route(SETTINGS_API, async (route) => {
-          const req = route.request();
-          if (req.method() === 'GET') {
-            store.gets++;
-            // Like the real server: a seeded copy is validated and returned with theme filled in.
-            const settings = store.settings === null ? null : normalizeSettings(store.settings);
-            return route.fulfill({ json: { settings, savedAt: settings ? store.savedAt : null } });
-          }
-          if (req.method() === 'PUT') {
-            let body;
-            try {
-              body = req.postDataJSON();
-            } catch {
-              return route.fulfill({ status: 400, json: { error: 'bad_request' } });
-            }
-            store.puts.push(body);
-            const settings = normalizeSettings(body);
-            if (!settings) return route.fulfill({ status: 400, json: { error: 'invalid_settings' } });
-            store.writes++;
-            store.settings = settings;
-            store.savedAt = new Date(Date.UTC(2026, 11, 7, 13, 0, store.writes)).toISOString();
-            return route.fulfill({ json: { settings, savedAt: store.savedAt } });
-          }
-          return route.fulfill({ status: 405, json: { error: 'method_not_allowed' } });
-        });
-      }
-      await use(store);
+      const onRequest = (r) => { if (isSettings(r.url())) seen.push(`${r.method()} ${r.url()}`); };
+      context.on('request', onRequest);
+      await use(seen);
+      context.off('request', onRequest);
+      expect(seen, 'requests to /api/settings (settings are localStorage-only)').toEqual([]);
     },
     { auto: true },
   ],
