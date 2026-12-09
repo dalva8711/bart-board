@@ -287,12 +287,12 @@ server recovers on its own; deploying a CSS change shows up on the iPad without 
 
 **Owner:** `bart-backend` + `board-ui`
 
-- [ ] **Service advisories** (`bsa`): a single slim banner only when there is an active advisory; hidden otherwise.
-- [ ] Delay/cancellation styling (e.g. "+4 min" in amber, struck-through cancelled).
-- [ ] Optional elevator outage line for the selected station.
-- [ ] Optional tiny bike icon per row (moved from Phase 2; off by default, since nearly every train allows bikes).
-- [ ] Optional "walk time" setting: hide trains you can't make (e.g. < 5 min away).
-- [ ] Every extra is **off by default or auto-hidden** — the no-clutter rule wins.
+- [x] **Service advisories** (`bsa`): a single slim banner only when there is an active advisory; hidden otherwise.
+- [x] Delay/cancellation styling (e.g. "+4 min" in amber, struck-through cancelled).
+- [x] Optional elevator outage line for the selected station.
+- [x] Optional tiny bike icon per row (moved from Phase 2; off by default, since nearly every train allows bikes).
+- [x] Optional "walk time" setting. *(Changed in planning: trains are never hidden; a row shows "Leave now" when a train is walk to walk + 1 min away.)*
+- [x] Every extra is **off by default or auto-hidden** — the no-clutter rule wins.
 
 **Acceptance:** advisory fixture shows the banner; no-advisory fixture shows nothing; screenshots
 confirm the board still looks uncluttered.

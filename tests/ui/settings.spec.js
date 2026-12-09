@@ -7,7 +7,7 @@
 // never leaks between tests.
 import {
   test, expect, API, DEFAULTS, STORAGE_KEY, advance, openWithClock,
-  dep, payload, stressPlatforms, expectNoOverflow, expectFontFloor,
+  dep, payload, stressPlatforms, expectNoOverflow, expectFontFloor, routeAdvisories,
 } from './helpers.js';
 
 const sheet = (page) => page.locator('#settings');
@@ -262,6 +262,10 @@ test.describe('station list failure', () => {
 // ---------- Filter and times ----------
 
 test.describe('filter and times', () => {
+  // Phase 6: exact-fit checks under a paused clock, measured without the advisory banner (its
+  // refit runs on requestAnimationFrame, which the paused fake clock holds). Banner fit: extras.spec.js.
+  test.beforeEach(async ({ page }) => { await routeAdvisories(page); });
+
   test('Platform 2 (mock EMBR) shows only platform 2', async ({ page, api }, info) => {
     await openWithClock(page, api);
     await expect(page.locator('section.platform')).toHaveCount(2);

@@ -1,9 +1,10 @@
 // Settings sheet: hidden long-press detector, <dialog id="settings">, station search, filter,
-// times and theme controls, 60 s inactivity auto-close. The board owns the settings; this module only
+// times, theme and extras controls, 60 s inactivity auto-close. The board owns the settings; this module only
 // reports taps through the callbacks. All API text goes through textContent.
 import { matchStation } from './settings.js';
 import { DEFAULT_THEME, THEME_MODES, formatHHMM, stepTime } from './theme.js';
 import { formatClock } from './model.js';
+import { DEFAULT_EXTRAS, stepWalk } from './extras.js';
 
 const LONG_PRESS_MS = 1_500;
 const MOVE_TOLERANCE_PX = 12;
@@ -15,21 +16,24 @@ const STATIONS_RETRY_MS = 10_000;
 /**
  * @param {{
  *   getContext: () => { settings: { station: string, platform: number|null, direction: string|null, timesPerRow: number,
- *                                   theme: { mode: string, darkFrom: string, darkTo: string, nightDim: boolean } },
+ *                                   theme: { mode: string, darkFrom: string, darkTo: string, nightDim: boolean },
+ *                                   extras: { advisories: boolean, elevators: boolean, bikes: boolean, walkMin: number } },
  *                       platforms: { platform: number, directions: string[] }[],
  *                       theme: { theme: 'light'|'dark', night: boolean, nextChange: Date|null } | null },
  *   onStation: (abbr: string) => void,
  *   onFilter: (filter: { platform: number|null, direction: string|null }) => void,
  *   onTimes: (n: number) => void,
  *   onTheme: (patch: { mode?: string, darkFrom?: string, darkTo?: string, nightDim?: boolean }) => void,
+ *   onExtras: (patch: { advisories?: boolean, elevators?: boolean, bikes?: boolean, walkMin?: number }) => void,
  * }} hooks
  */
-export function initPanel({ getContext, onStation, onFilter, onTimes, onTheme }) {
+export function initPanel({ getContext, onStation, onFilter, onTimes, onTheme, onExtras }) {
   const $ = (id) => document.getElementById(id);
   const dialog = $('settings');
   // Filled in by build() on first open.
   let filterBox, timesBox, search, list, listStatus, listMsg, retryBtn, done;
   let themeBox, scheduleBox, darkFromOut, darkToOut, nightBox, themeStatus;
+  let extrasBox, walkOut;
 
   let stations = null; // [{ abbr, name, city }] once loaded
   let loadingStations = false;
@@ -254,6 +258,40 @@ export function initPanel({ getContext, onStation, onFilter, onTimes, onTheme })
     });
   }
 
+  // ---------- Extras ----------
+
+  const TOGGLES = ['advisories', 'elevators', 'bikes'];
+  const extrasOf = (ctx) => ctx.settings.extras ?? DEFAULT_EXTRAS;
+
+  function renderExtras(ctx) {
+    const x = extrasOf(ctx);
+    for (const box of extrasBox.querySelectorAll('.extras-toggle')) {
+      const on = x[box.dataset.extra] === true;
+      for (const b of box.querySelectorAll('.extra-option')) {
+        b.setAttribute('aria-pressed', String((b.dataset.on === 'true') === on));
+      }
+    }
+    setText(walkOut, x.walkMin > 0 ? `${x.walkMin} min` : 'Off');
+  }
+
+  function wireExtras() {
+    extrasBox.addEventListener('click', (e) => {
+      const opt = e.target.closest('.extra-option');
+      if (opt) {
+        const key = opt.closest('.extras-toggle')?.dataset.extra;
+        if (TOGGLES.includes(key)) onExtras({ [key]: opt.dataset.on === 'true' });
+        return;
+      }
+      const step = e.target.closest('.walk-step');
+      if (!step) return;
+      const n = Number(step.dataset.step);
+      if (n !== 1 && n !== -1) return;
+      const cur = extrasOf(getContext()).walkMin;
+      const next = stepWalk(cur, n);
+      if (next !== cur) onExtras({ walkMin: next });
+    });
+  }
+
   // ---------- Stations ----------
 
   async function loadStations() {
@@ -389,10 +427,13 @@ export function initPanel({ getContext, onStation, onFilter, onTimes, onTheme })
     darkToOut = $('settings-dark-to');
     nightBox = $('settings-night');
     themeStatus = $('settings-theme-status');
+    extrasBox = $('settings-extras');
+    walkOut = $('settings-walk-value');
     done = $('settings-done');
     done.addEventListener('click', close);
     wireFilter();
     wireTheme();
+    wireExtras();
     wireStations();
   }
 
@@ -405,6 +446,7 @@ export function initPanel({ getContext, onStation, onFilter, onTimes, onTheme })
     renderFilter(ctx);
     renderTimes(ctx);
     renderTheme(ctx);
+    renderExtras(ctx);
     renderCurrent(ctx, force);
   }
 

@@ -1,6 +1,8 @@
-// Board page: settings, polling loop, rendering, fit-to-screen, clock and footer.
+// Board page: settings, polling loop, rendering, fit-to-screen, clock and footer, plus the
+// Phase 6 extras (advisory banner, elevator line, delay styling, bike icon, "Leave now").
 // All API text goes through textContent; line colors only through safeColor (in buildRows).
-import { buildRows, filterPlatforms, formatTime, dataAgeMs, freshness, formatAge, formatClock } from './model.js';
+import { buildRows, filterPlatforms, formatTime, dataAgeMs, freshness, formatAge, formatClock, NODATA_MS } from './model.js';
+import { DEFAULT_EXTRAS, delayLabel, leaveNow, relevantAdvisories, advisoryIndex, stationOutages, asOfSuffix } from './extras.js';
 import { DEFAULTS, parseUrlOverrides, loadLocal, saveLocal, effective, validate } from './settings.js';
 import { initPanel } from './panel.js';
 import { resolveTheme, FALLBACK_COORDS } from './theme.js';
@@ -20,6 +22,12 @@ const els = {
   board: $('board'),
   message: $('message'),
   status: $('status'),
+  foot: $('foot'),
+  advisory: $('advisory'),
+  advisoryText: $('advisory-text'),
+  advisoryCount: $('advisory-count'),
+  advisoryAsOf: $('advisory-asof'),
+  elevator: $('elevator'),
 };
 
 // ---------- Settings ----------
@@ -222,6 +230,163 @@ window.addEventListener('online', () => {
   poll();
 });
 
+// ---------- Extras feeds: advisories and elevator outages ----------
+// Polled only while enabled in settings (and right away when switched on). A failure is silent
+// and keeps the last good data; data whose age (dataAgeMs) reaches NODATA_MS is not shown.
+// See docs/phases/PHASE-6.md.
+
+const ADVISORY_POLL_MS = 60_000;
+// 2 min, not 5: the server caches elevators for 5 min, so data can be up to 5 + 2 = 7 min old
+// before the next poll, which leaves room for one failed poll under the 10 min hide rule.
+const ELEVATOR_POLL_MS = 2 * 60_000;
+
+function createFeed({ url, intervalMs, accept }) {
+  const f = { enabled: false, data: null, receivedAt: 0, timer: 0, controller: null, gen: 0, lastStart: -Infinity };
+
+  async function run() {
+    if (!f.enabled) return;
+    clearTimeout(f.timer);
+    f.timer = setTimeout(run, intervalMs);
+    if (f.controller) return; // one request at a time
+    const gen = f.gen;
+    const controller = new AbortController();
+    f.controller = controller;
+    f.lastStart = Date.now();
+    const cancelTimeout = armTimeout(controller, FETCH_TIMEOUT_MS);
+    let changed = false;
+    try {
+      const res = await fetch(url, { cache: 'no-store', headers: { Accept: 'application/json' }, signal: controller.signal });
+      if (res.ok) {
+        const body = await res.json();
+        if (gen === f.gen && accept(body)) {
+          f.data = body;
+          f.receivedAt = Date.now();
+          changed = true;
+        }
+      }
+    } catch {
+      // offline, timeout, 502 or bad JSON: keep the last good data
+    } finally {
+      cancelTimeout();
+      if (f.controller === controller) f.controller = null;
+    }
+    if (changed) renderNotices(state.view);
+  }
+
+  return {
+    setEnabled(on) {
+      if (on === f.enabled) return;
+      f.enabled = on;
+      f.gen++;
+      clearTimeout(f.timer);
+      f.controller?.abort();
+      f.controller = null;
+      f.data = null;
+      f.receivedAt = 0;
+      if (on) run();
+    },
+    /** Polls now if the page was hidden past a due poll. */
+    resume() {
+      if (f.enabled && !f.controller && Date.now() - f.lastStart >= intervalMs) run();
+    },
+    /** The last good body, or null if off, never loaded, or 10 min old or more. */
+    current() {
+      if (!f.enabled || !f.data) return null;
+      return dataAgeMs(f.data, f.receivedAt, Date.now()) < NODATA_MS ? f.data : null;
+    },
+  };
+}
+
+const advisoryFeed = createFeed({
+  url: '/api/advisories',
+  intervalMs: ADVISORY_POLL_MS,
+  accept: (b) => Array.isArray(b?.advisories),
+});
+const elevatorFeed = createFeed({
+  url: '/api/elevators',
+  intervalMs: ELEVATOR_POLL_MS,
+  accept: (b) => Array.isArray(b?.outages),
+});
+
+const extrasOf = () => settings.extras ?? DEFAULT_EXTRAS;
+
+function syncFeeds() {
+  advisoryFeed.setEnabled(extrasOf().advisories === true);
+  elevatorFeed.setEnabled(extrasOf().elevators === true);
+}
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible') return;
+  advisoryFeed.resume();
+  elevatorFeed.resume();
+});
+
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+function setHidden(node, hidden) {
+  if (node.hidden !== hidden) node.hidden = hidden;
+}
+
+/**
+ * Advisory banner (header) and elevator line (above the footer), only in the board and empty
+ * views. A height change of either triggers a refit through the ResizeObservers below.
+ */
+function renderNotices(view) {
+  const before = noticeKey();
+  paintNotices(view);
+  // Refit in the same task when the banner/line changed, so rows never overflow for a frame.
+  // (The ResizeObservers stay as a safety net; the height check below makes them no-ops.)
+  if (state.view === 'board' && noticeKey() !== before && fullRows &&
+      (Math.abs(els.header.offsetHeight - fittedHeaderHeight) > 0.5 ||
+       Math.abs(els.foot.offsetHeight - fittedFootHeight) > 0.5)) {
+    cancelAnimationFrame(resizeFrame);
+    draw();
+  }
+}
+
+const noticeKey = () => `${els.advisory.hidden}|${els.advisoryText.textContent}|${els.advisoryCount.textContent}|` +
+  `${els.advisoryAsOf.textContent}|` +
+  `${els.elevator.hidden}|${els.elevator.textContent}`;
+
+function paintNotices(view) {
+  const shown = view === 'board' || view === 'empty';
+
+  // A `stale: true` response (BART not answering, server's last good copy) stays shown, marked
+  // "· as of 9:41 PM"; the 10 min hide rule still applies (feed.current()).
+  const adv = shown ? advisoryFeed.current() : null;
+  const list = relevantAdvisories(adv?.advisories, state.station);
+  if (list.length === 0) {
+    setHidden(els.advisory, true);
+  } else {
+    const i = advisoryIndex(list.length, Date.now());
+    setText(els.advisoryText, list[i].text.trim());
+    setText(els.advisoryCount, list.length > 1 ? `${i + 1}/${list.length}` : '');
+    setHidden(els.advisoryCount, list.length <= 1);
+    const asOf = asOfSuffix(adv).trim();
+    setText(els.advisoryAsOf, asOf);
+    setHidden(els.advisoryAsOf, asOf === '');
+    els.advisory.classList.toggle('is-multi', list.length > 1);
+    setHidden(els.advisory, false);
+  }
+
+  const elev = shown ? elevatorFeed.current() : null;
+  const outages = stationOutages(elev?.outages, state.station);
+  if (outages.length === 0) {
+    setHidden(els.elevator, true);
+  } else {
+    const label = outages.length > 1 ? 'Elevators out of service' : 'Elevator out of service';
+    const text = `${label}: ${outages.join(' · ')}`;
+    const asOf = asOfSuffix(elev);
+    if (els.elevator.textContent !== text + asOf) {
+      els.elevator.replaceChildren(text);
+      if (asOf) els.elevator.append(el('span', 'asof', asOf));
+    }
+    setHidden(els.elevator, false);
+  }
+}
+
 // ---------- Theme ----------
 // Resolved on every tick, on settings changes, on prefers-color-scheme changes and when the
 // page becomes visible. See docs/phases/PHASE-4.md, "Applying it (DOM)".
@@ -316,6 +481,7 @@ document.addEventListener('visibilitychange', () => {
 // ---------- View ----------
 
 function setView(view) {
+  renderNotices(view); // before the board is drawn, so the fit measures the final header/footer
   if (state.view === view) return;
   state.view = view;
   els.body.dataset.state = view;
@@ -408,14 +574,71 @@ function el(tag, className, text) {
   return node;
 }
 
-/** Destination text with a line-break opportunity after each "/" (DOM nodes, never innerHTML). */
-function destination(name) {
+/**
+ * Destination text with a line-break opportunity after each "/" (DOM nodes, never innerHTML).
+ * With `bike`, the last word and the icon share a nowrap span (.dest-tail), so the icon never
+ * wraps onto a line by itself (WebKit ignores a word joiner before an inline SVG).
+ */
+function destination(name, bike = false) {
   const span = el('span', 'dest');
   const parts = name.split('/');
   parts.forEach((part, i) => {
-    if (i < parts.length - 1) span.append(`${part}/`, document.createElement('wbr'));
-    else span.append(part);
+    if (i < parts.length - 1) {
+      span.append(`${part}/`, document.createElement('wbr'));
+    } else if (!bike) {
+      span.append(part);
+    } else {
+      const cut = part.lastIndexOf(' ') + 1;
+      if (cut > 0) span.append(part.slice(0, cut));
+      const tail = el('span', 'dest-tail', part.slice(cut));
+      tail.append(bikeIcon());
+      span.append(tail);
+    }
   });
+  return span;
+}
+
+/**
+ * One time cell. BART's minutes are shown as-is; a delay of 2+ min adds "+N" (amber), a
+ * cancelled train is struck through and dimmed. The label reads e.g. "6 min, 4 min late".
+ */
+function timeCell(t, i) {
+  const text = formatTime(t);
+  const span = el('span', `t t${i + 1}`, text);
+  const late = delayLabel(t);
+  if (t.cancelled) {
+    span.classList.add('is-cancelled');
+    span.setAttribute('aria-label', `${text}, cancelled`);
+  } else if (late) {
+    span.classList.add('is-delayed');
+    span.append(el('span', 'late', late));
+    span.setAttribute('aria-label', `${text}, ${late.slice(1)} min late`);
+  }
+  return span;
+}
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+/** A small bicycle glyph in currentColor. */
+function bikeIcon() {
+  const span = el('span', 'bike');
+  span.setAttribute('role', 'img');
+  span.setAttribute('aria-label', 'Bikes allowed');
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  svg.setAttribute('focusable', 'false');
+  const shapes = [
+    ['circle', { cx: '5.5', cy: '16.5', r: '3.5' }],
+    ['circle', { cx: '18.5', cy: '16.5', r: '3.5' }],
+    ['path', { d: 'M5.5 16.5 9.5 8.5h6.5l2.5 8M9.5 8.5l3 8h-7M12.5 16.5l3.5-8M8 6h3.5M16 8.5l-.8-2.5h2.3' }],
+  ];
+  for (const [tag, attrs] of shapes) {
+    const node = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+    svg.append(node);
+  }
+  span.append(svg);
   return span;
 }
 
@@ -423,6 +646,7 @@ function draw() {
   if (!fullRows) return;
   // Work on copies so trimming never touches the model.
   const platforms = fullRows.map((p) => ({ ...p, rows: [...p.rows], items: [] }));
+  const extras = extrasOf();
   const frag = document.createDocumentFragment();
 
   for (const p of platforms) {
@@ -440,9 +664,15 @@ function draw() {
       const bar = el('span', 'bar');
       bar.setAttribute('aria-hidden', 'true');
       if (r.color) bar.style.setProperty('--line', r.color);
-      li.append(bar, destination(r.destination));
-      r.times.forEach((t, i) => li.append(el('span', `t t${i + 1}`, formatTime(t))));
+      li.append(bar, destination(r.destination, extras.bikes && r.bikes));
+      r.times.forEach((t, i) => li.append(timeCell(t, i)));
       if (r.cars != null) li.append(el('span', 'cars', `${r.cars} car`));
+      if (leaveNow(r, extras.walkMin)) {
+        // Takes the cars cell (the hidden car count keeps its width), so no width is added.
+        li.classList.add('is-leave');
+        li.append(el('span', 'leave', 'Leave now'));
+        list.classList.add('has-leave');
+      }
       list.append(li);
       p.items.push(li);
     }
@@ -472,10 +702,20 @@ function setScale(scale) {
   els.board.style.setProperty('--scale', v);
 }
 
-/** The board's content is no taller than its grid area. */
+/**
+ * The board's content is no taller than its grid area. Exact to a sub-pixel: scrollHeight is
+ * rounded, and with a fractional board height (e.g. under the advisory banner) the last row
+ * could stick out by up to 1 px, so the sections' real bottoms are compared too.
+ */
+const FIT_EPSILON_PX = 0.05;
 function fitsVertically() {
   const b = els.board;
-  return b.scrollHeight <= b.clientHeight + 1;
+  if (b.scrollHeight > b.clientHeight + 1) return false;
+  const bottom = b.getBoundingClientRect().bottom;
+  for (const section of b.children) {
+    if (section.getBoundingClientRect().bottom > bottom + FIT_EPSILON_PX) return false;
+  }
+  return true;
 }
 
 /** Lines a destination occupies. */
@@ -497,6 +737,9 @@ function fitsHorizontally(wrappable) {
     if (list.scrollWidth > list.clientWidth) return false;
   }
   const dests = els.board.querySelectorAll('.dest');
+  for (const d of dests) {
+    if (d.scrollWidth > d.clientWidth + 0.5) return false; // a word wider than its column
+  }
   const lineHeight = destLineHeight(dests);
   if (!lineHeight) return true;
   for (const d of dests) {
@@ -543,9 +786,11 @@ function fit(platforms) {
     setScale(SCALE_MIN);
     els.board.dataset.trimmed = '0';
     fittedHeaderHeight = els.header.offsetHeight;
+    fittedFootHeight = els.foot.offsetHeight;
     return; // hidden (e.g. portrait); refit on resize
   }
 
+  delete els.board.dataset.break;
   const none = new Set();
   if (!searchScale(fitsWith(none))) {
     // searchScale left the floor set: find the names that need to wrap there.
@@ -553,6 +798,9 @@ function fit(platforms) {
     const lineHeight = destLineHeight(dests);
     const wrappable = new Set(lineHeight ? dests.filter((d) => lineCount(d, lineHeight) > 1) : []);
     if (wrappable.size === 0 || !searchScale(fitsWith(wrappable))) setScale(SCALE_MIN);
+    // Last resort: a single word too wide for its column even at the floor may break mid-word
+    // rather than overlap the times.
+    if (dests.some((d) => d.scrollWidth > d.clientWidth + 0.5)) els.board.dataset.break = '';
   }
 
   while (!fitsVertically()) {
@@ -564,6 +812,7 @@ function fit(platforms) {
   }
   els.board.dataset.trimmed = String(removed);
   fittedHeaderHeight = els.header.offsetHeight;
+  fittedFootHeight = els.foot.offsetHeight;
 }
 
 /**
@@ -611,10 +860,17 @@ window.addEventListener('resize', scheduleRefit);
 // "9:59 PM" to "10:00 PM" pushes a long station name onto a second line), which would make
 // #board clip its last rows. Refit then, but only if the height differs from the one the last
 // fit ended with, so the fit's own scale changes don't loop.
+// The advisory banner (in the header) and the elevator line (in #foot) appearing, disappearing
+// or changing length do the same, so #foot is watched too.
 let fittedHeaderHeight = -1;
-new ResizeObserver(() => {
-  if (state.view === 'board' && Math.abs(els.header.offsetHeight - fittedHeaderHeight) > 0.5) scheduleRefit();
-}).observe(els.header);
+let fittedFootHeight = -1;
+const refitObserver = new ResizeObserver(() => {
+  if (state.view !== 'board') return;
+  if (Math.abs(els.header.offsetHeight - fittedHeaderHeight) > 0.5 ||
+      Math.abs(els.foot.offsetHeight - fittedFootHeight) > 0.5) scheduleRefit();
+});
+refitObserver.observe(els.header);
+refitObserver.observe(els.foot);
 
 // ---------- Settings: panel changes ----------
 
@@ -625,13 +881,18 @@ function applySaved(rec) {
   const next = effective(rec.settings, overrides);
   const prev = settings;
   settings = next;
+  const px = prev.extras ?? DEFAULT_EXTRAS;
+  const nx = next.extras ?? DEFAULT_EXTRAS;
+  syncFeeds(); // advisories/elevators switched on → poll now; off → stop and forget the data
   if (next.station !== state.station) {
     switchStation(next.station);
-  } else if (next.platform !== prev.platform || next.direction !== prev.direction || next.timesPerRow !== prev.timesPerRow) {
-    state.renderedPayload = null; // re-render the current payload with the new filter/times
+  } else if (next.platform !== prev.platform || next.direction !== prev.direction || next.timesPerRow !== prev.timesPerRow ||
+             nx.bikes !== px.bikes || nx.walkMin !== px.walkMin) {
+    state.renderedPayload = null; // re-render the current payload with the new filter/times/extras
     update();
   } else {
     applyTheme(); // e.g. a theme change
+    renderNotices(state.view);
     panel?.refresh();
   }
 }
@@ -811,6 +1072,7 @@ const panel = initPanel({
   onFilter: ({ platform, direction }) => changeSettings({ platform, direction }),
   onTimes: (timesPerRow) => changeSettings({ timesPerRow }),
   onTheme: (patch) => changeSettings({ theme: { ...settings.theme, ...patch } }),
+  onExtras: (patch) => changeSettings({ extras: { ...extrasOf(), ...patch } }),
 });
 
 // Render from local/URL settings right away.
@@ -819,6 +1081,7 @@ setInterval(() => {
   checkNightly();
 }, TICK_MS);
 switchStation(state.station);
+syncFeeds();
 applyShift();
 requestWakeLock();
 checkHealth();

@@ -3,7 +3,7 @@
 // Fixtures (console guard, request tracking, the no-/api/settings guard) live in helpers.js.
 import {
   test, expect, API, POLL_MS, advance, openWithClock, COLORS, dep, payload,
-  stressPlatforms, overloadPlatforms, expectNoOverflow, expectFontFloor,
+  stressPlatforms, overloadPlatforms, expectNoOverflow, expectFontFloor, routeAdvisories,
 } from './helpers.js';
 
 // ---------- Specs ----------
@@ -49,6 +49,11 @@ test.describe('board (mock EMBR)', () => {
 });
 
 test.describe('stress layout (stubbed)', () => {
+  // Phase 6: these measure exact layout, scale and trimming. Without the advisory banner, as before
+  // Phase 6 (the banner arrives in its own request and the board refits a frame later; banner fit
+  // is covered in extras.spec.js).
+  test.beforeEach(async ({ page }) => { await routeAdvisories(page); });
+
   test('4 platforms / 16 rows incl. Berryessa/North San Jose and Leaving: 2 columns, no overflow', async ({ page }, info) => {
     await page.route(API, (route) => route.fulfill({ json: payload(stressPlatforms()) }));
     await page.goto('/');
@@ -268,6 +273,11 @@ test.describe('freshness', () => {
 });
 
 test.describe('fit-to-screen (code review)', () => {
+  // Phase 6: these measure exact layout, scale and trimming. Without the advisory banner, as before
+  // Phase 6 (the banner arrives in its own request and the board refits a frame later; banner fit
+  // is covered in extras.spec.js).
+  test.beforeEach(async ({ page }) => { await routeAdvisories(page); });
+
   // A header-height change (station name wrapping because the clock got wider) must refit the
   // board even though no new payload arrives.
   test('clock 9:59 -> 10:00 PM wraps the station name and the board refits (no clipped rows)', async ({ page, api, consoleGuard }, info) => {

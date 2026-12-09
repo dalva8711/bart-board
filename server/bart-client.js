@@ -50,5 +50,7 @@ export function createClient({ apiKey, fetch: fetchFn = globalThis.fetch, timeou
   return {
     fetchEtd: (abbr) => request('etd.aspx', { cmd: 'etd', orig: abbr }),
     fetchStations: () => request('stn.aspx', { cmd: 'stns' }),
+    fetchAdvisories: () => request('bsa.aspx', { cmd: 'bsa' }),
+    fetchElevators: () => request('bsa.aspx', { cmd: 'elev' }),
   };
 }

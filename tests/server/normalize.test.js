@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { normalizeEtd, normalizeStations } from '../../server/normalize.js';
+import { normalizeAdvisories, normalizeElevators, normalizeEtd, normalizeStations } from '../../server/normalize.js';
 import { BartError } from '../../server/errors.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
@@ -95,4 +95,88 @@ test('stations: 50 entries, numeric lat/lon, sorted by name', () => {
   assert.deepEqual(list[0], { abbr: '12TH', name: '12th St./Oakland City Center', city: 'Oakland', lat: 37.803768, lon: -122.27145 });
   const names = list.map((s) => s.name);
   assert.deepEqual(names, [...names].sort((a, b) => a.localeCompare(b)));
+});
+
+// --- Phase 6: advisories (bsa) ---
+const bsaRaw = (bsa) => ({ root: { date: '12/08/2026', bsa, message: '' } });
+
+test('bsa fixture: one advisory with typed fields and trimmed text', () => {
+  const out = normalizeAdvisories(load('bsa.json'));
+  assert.equal(out.length, 1);
+  const [a] = out;
+  assert.equal(a.id, '560');
+  assert.equal(a.station, 'BART');
+  assert.equal(a.type, 'DELAY');
+  assert.equal(a.posted, 'Mon Dec 07 2026 07:36 PM PST');
+  assert.ok(a.text.startsWith('Expect 30-minute delays'));
+  assert.equal(a.text, a.text.trim());
+  assert.deepEqual(Object.keys(a).sort(), ['id', 'posted', 'station', 'text', 'type']);
+});
+
+test('bsa-none ("No delays reported.") gives []', () => {
+  assert.deepEqual(normalizeAdvisories(load('bsa-none.json')), []);
+});
+
+test('"No delays reported" matches case-insensitively, with or without the period', () => {
+  for (const t of ['no delays reported', ' NO DELAYS REPORTED. ', 'No delays reported.\n']) {
+    assert.deepEqual(normalizeAdvisories(bsaRaw([{ station: '', description: { '#cdata-section': t } }])), [], t);
+  }
+});
+
+test('a single bsa object (not an array) and a plain-string description are handled', () => {
+  const out = normalizeAdvisories(bsaRaw({ '@id': 7, station: ' EMBR ', type: 'EMERGENCY', description: '  Station closed.  ' }));
+  assert.deepEqual(out, [{ id: '7', station: 'EMBR', type: 'EMERGENCY', text: 'Station closed.', posted: null }]);
+});
+
+test('missing bsa, empty array and empty descriptions give []', () => {
+  assert.deepEqual(normalizeAdvisories(bsaRaw(undefined)), []);
+  assert.deepEqual(normalizeAdvisories(bsaRaw([])), []);
+  assert.deepEqual(normalizeAdvisories(bsaRaw([{ station: 'BART', description: { '#cdata-section': '   ' } }, { station: 'BART' }])), []);
+});
+
+test('missing optional fields become null; station defaults to ""', () => {
+  const [a] = normalizeAdvisories(bsaRaw([{ description: { '#cdata-section': 'Delay.' }, posted: '' }]));
+  assert.deepEqual(a, { id: null, station: '', type: null, text: 'Delay.', posted: null });
+});
+
+test('bsa: BART error body throws bart_error; no root throws bad_response', () => {
+  assert.throws(() => normalizeAdvisories(load('etd-error.json')), (e) => e instanceof BartError && e.code === 'bart_error');
+  assert.throws(() => normalizeAdvisories({}), (e) => e instanceof BartError && e.code === 'bad_response');
+});
+
+// --- Phase 6: elevator outages (elev) ---
+const STATIONS = normalizeStations(load('stations.json'));
+const elevRaw = (text) => bsaRaw([{ station: 'BART', type: 'ELEVATOR', description: { '#cdata-section': text } }]);
+
+test('elev fixture: outages matched to station abbrs', () => {
+  assert.deepEqual(normalizeElevators(load('elev.json'), STATIONS), [
+    { station: 'DUBL', text: 'Station' },
+    { station: 'MCAR', text: 'Station - Richmond/Bay Point' },
+  ]);
+});
+
+test('elev: unknown abbr gives station null and keeps the whole item as text', () => {
+  const out = normalizeElevators(elevRaw('There is 1 elevator out of service at this time: ZZZZ: Station'), STATIONS);
+  assert.deepEqual(out, [{ station: null, text: 'ZZZZ: Station' }]);
+});
+
+test('elev: lower-case abbr is upper-cased; item without prefix has station null; empty items skipped', () => {
+  const out = normalizeElevators(elevRaw('There are 2 elevators out of service at this time: embr: Street; ; Some platform elevator;'), STATIONS);
+  assert.deepEqual(out, [{ station: 'EMBR', text: 'Street' }, { station: null, text: 'Some platform elevator' }]);
+});
+
+test('elev: falls back to the first colon when the intro wording changes', () => {
+  const out = normalizeElevators(elevRaw('Elevators out: 12TH: Platform; DUBL: Station'), STATIONS);
+  assert.deepEqual(out, [{ station: '12TH', text: 'Platform' }, { station: 'DUBL', text: 'Station' }]);
+});
+
+test('elev: no outages, empty description, or missing bsa give []', () => {
+  assert.deepEqual(normalizeElevators(elevRaw('There are no elevators out of service at this time.'), STATIONS), []);
+  assert.deepEqual(normalizeElevators(elevRaw('There are no elevators out of service at this time:'), STATIONS), []);
+  assert.deepEqual(normalizeElevators(elevRaw(''), STATIONS), []);
+  assert.deepEqual(normalizeElevators(bsaRaw(undefined), STATIONS), []);
+});
+
+test('elev: BART error body throws bart_error', () => {
+  assert.throws(() => normalizeElevators(load('etd-error.json'), STATIONS), (e) => e instanceof BartError && e.code === 'bart_error');
 });

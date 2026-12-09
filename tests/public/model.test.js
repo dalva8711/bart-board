@@ -42,9 +42,51 @@ test('Leaving sorts first and formats as "Leaving"', () => {
     dep('Richmond', 5), dep('Antioch', 0, { leaving: true, color: '#ffff33' }),
   ] }]);
   assert.equal(out[0].rows[0].destination, 'Antioch');
-  assert.deepEqual(out[0].rows[0].times[0], { minutes: 0, leaving: true });
+  assert.deepEqual(out[0].rows[0].times[0], { minutes: 0, leaving: true, delayMinutes: 0, cancelled: false });
   assert.equal(formatTime(out[0].rows[0].times[0]), 'Leaving');
   assert.equal(formatTime({ minutes: 3, leaving: false }), '3 min');
+});
+
+test('times carry delayMinutes (finite number, else 0) and cancelled (boolean)', () => {
+  const out = buildRows([{ platform: 1, directions: [], departures: [
+    dep('Richmond', 6, { delayMinutes: 4 }),
+    dep('Richmond', 18, { cancelled: true, delayMinutes: 0 }),
+    dep('Richmond', 30, { delayMinutes: 'x', cancelled: 'yes' }),
+    dep('Richmond', 40, { delayMinutes: NaN }),
+  ] }], 4);
+  assert.deepEqual(out[0].rows[0].times, [
+    { minutes: 6, leaving: false, delayMinutes: 4, cancelled: false },
+    { minutes: 18, leaving: false, delayMinutes: 0, cancelled: true },
+    { minutes: 30, leaving: false, delayMinutes: 0, cancelled: false },
+    { minutes: 40, leaving: false, delayMinutes: 0, cancelled: false },
+  ]);
+});
+
+test('row bikes comes from its first (earliest) train and is true only for bikes === true', () => {
+  const out = buildRows([{ platform: 1, directions: [], departures: [
+    dep('Richmond', 12, { bikes: false }),
+    dep('Richmond', 3, { bikes: true }),
+    dep('Antioch', 2, { bikes: false, color: '#ffff33' }),
+    dep('Antioch', 9, { bikes: true, color: '#ffff33' }),
+    dep('Daly City', 5, { bikes: 'true', color: '#0099cc' }),
+  ] }]);
+  const byDest = Object.fromEntries(out[0].rows.map((r) => [r.destination, r.bikes]));
+  assert.deepEqual(byDest, { Antioch: false, Richmond: true, 'Daly City': false });
+});
+
+test('EMBR fixture: delay and bikes fields pass through from the normalized payload', () => {
+  const { platforms } = normalizeEtd(load('etd-embr.json'), EMBR);
+  const out = buildRows(platforms);
+  for (const p of out) {
+    for (const r of p.rows) {
+      assert.equal(typeof r.bikes, 'boolean');
+      for (const t of r.times) {
+        assert.ok(Number.isFinite(t.delayMinutes));
+        assert.equal(typeof t.cancelled, 'boolean');
+      }
+    }
+  }
+  assert.ok(out.some((p) => p.rows.some((r) => r.times.some((t) => t.delayMinutes >= 2))), 'fixture has a delay');
 });
 
 test('caps times per row (default 3, configurable)', () => {

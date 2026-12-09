@@ -622,7 +622,8 @@ test.describe('persistence', () => {
     await openPanel(page);
     await expect(page.locator('.theme-option[data-mode="sun"]')).toHaveAttribute('aria-pressed', 'true');
     await page.locator('.theme-option[data-mode="light"]').click();
-    await expect.poll(() => readLocal(page)).toEqual({ settings: { ...old, theme: th({ mode: 'light' }) } });
+    // Phase 6: a tap writes the full settings, so the default extras are added too.
+    await expect.poll(() => readLocal(page)).toEqual({ settings: { ...old, theme: th({ mode: 'light' }), extras: DEFAULTS.extras } });
   });
 });
 
@@ -635,7 +636,8 @@ test.describe('no clutter', () => {
       await expect(page.locator('button, input, select, textarea, a[href], output, [role="button"]')).toHaveCount(0);
       const extra = await page.evaluate(() => [...document.body.querySelectorAll('*')]
         .filter((e) => e.checkVisibility?.() && e.getBoundingClientRect().width > 0)
-        .filter((e) => !e.closest('#header, #board, #status') && !['app', 'header', 'board', 'status'].includes(e.id))
+        // Phase 6: the footer is #foot (elevator line + #status); the advisory banner sits in #header.
+        .filter((e) => !e.closest('#header, #board, #foot') && !['app', 'header', 'board', 'foot'].includes(e.id))
         .map((e) => e.id || e.className || e.tagName));
       expect(extra).toEqual([]);
     });

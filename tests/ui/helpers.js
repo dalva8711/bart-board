@@ -9,7 +9,9 @@ export const API = '**/api/departures/*';
 export const POLL_MS = 15_000;
 /** Phase 4: what a settings copy without `theme` (saved before Phase 4) reads back as. */
 export const DEFAULT_THEME = Object.freeze({ mode: 'sun', darkFrom: '19:00', darkTo: '07:00', nightDim: false });
-export const DEFAULTS = Object.freeze({ station: 'EMBR', platform: null, direction: null, timesPerRow: 3, theme: DEFAULT_THEME });
+/** Phase 6: what a settings copy without `extras` reads back as (a tap writes it in full, like `theme`). */
+export const DEFAULT_EXTRAS = Object.freeze({ advisories: true, elevators: false, bikes: false, walkMin: 0 });
+export const DEFAULTS = Object.freeze({ station: 'EMBR', platform: null, direction: null, timesPerRow: 3, theme: DEFAULT_THEME, extras: DEFAULT_EXTRAS });
 export const STORAGE_KEY = 'bartBoard.settings.v1';
 export const THEME_LAST_KEY = 'bartBoard.theme.last';
 
@@ -222,6 +224,49 @@ export function overloadPlatforms() {
   }));
 }
 
+// ---------- Phase 6: advisories and elevator outages (test-only stubs) ----------
+
+export const ADVISORIES_API = '**/api/advisories';
+export const ELEVATORS_API = '**/api/elevators';
+
+/** One advisory in the /api/advisories shape. station 'BART' = system-wide. */
+export function advisory(text, { id = String(Math.floor(Math.random() * 1e6)), station = 'BART', type = 'DELAY' } = {}) {
+  return { id, station, type, text, posted: 'Mon Dec 07 2026 07:36 PM PST' };
+}
+
+/** /api/advisories body. ageSec = how old the server says its data is (serverTime - updatedAt). */
+export function advisoriesBody(advisories, { ageSec = 5, stale = false } = {}) {
+  const now = Date.now();
+  return { advisories, updatedAt: new Date(now - ageSec * 1000).toISOString(), serverTime: new Date(now).toISOString(), stale };
+}
+
+/** /api/elevators body. outages: [{ station, text }]. */
+export function elevatorsBody(outages, { ageSec = 5, stale = false } = {}) {
+  const now = Date.now();
+  return { outages, updatedAt: new Date(now - ageSec * 1000).toISOString(), serverTime: new Date(now).toISOString(), stale };
+}
+
+/**
+ * Routes /api/advisories to a fixed list (default: none, i.e. the "No delays reported." shape),
+ * so layout/scale specs written before Phase 6 measure the board without the banner.
+ */
+export async function routeAdvisories(page, list = [], opts) {
+  await page.route(ADVISORIES_API, (route) => route.fulfill({ json: advisoriesBody(list, opts) }));
+}
+
+export async function routeElevators(page, outages = [], opts) {
+  await page.route(ELEVATORS_API, (route) => route.fulfill({ json: elevatorsBody(outages, opts) }));
+}
+
+/** Seeds localStorage once per test (survives reloads only until the page writes it). */
+export async function seedSettings(page, settings) {
+  await page.addInitScript(([k, v]) => {
+    if (sessionStorage.getItem('__seeded')) return;
+    sessionStorage.setItem('__seeded', '1');
+    localStorage.setItem(k, v);
+  }, [STORAGE_KEY, JSON.stringify({ settings })]);
+}
+
 // ---------- Layout assertions ----------
 
 /**
@@ -267,8 +312,14 @@ export async function expectNoOverflow(page) {
       const range = document.createRange();
       let prevTop = null;
       let i = 0;
-      for (const node of d.childNodes) {
-        if (node.nodeType !== Node.TEXT_NODE) continue;
+      // Phase 6: the last word may sit in a nowrap .dest-tail with the bike icon; walk its text too.
+      const textNodes = [];
+      const walker = document.createTreeWalker(d, NodeFilter.SHOW_TEXT, {
+        acceptNode: (n) => (n.parentElement === d || n.parentElement.classList.contains('dest-tail')
+          ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT),
+      });
+      while (walker.nextNode()) textNodes.push(walker.currentNode);
+      for (const node of textNodes) {
         for (let k = 0; k < node.length; k++, i++) {
           range.setStart(node, k);
           range.setEnd(node, k + 1);

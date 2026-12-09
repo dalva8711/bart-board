@@ -16,6 +16,7 @@
   --bar-brightness: 1;
   --warn: #ffb020;       /* 11.5:1 */
   --error: #ff5c5c;      /* 6.9:1 */
+  --accent: #6cb4ff;     /* 9.6:1, "Leave now" */
 
   /* Settings sheet */
   --sheet-bg: var(--surface);
@@ -47,6 +48,7 @@
   --bar-outline-width: 1.5px;
   --warn: #8f5300;       /* 6.2:1 */
   --error: #c0262d;      /* 5.9:1 */
+  --accent: #0a66c2;     /* 5.6:1 */
   --control-bg: #dfe3e8; /* --control-text 15.1:1 */
   --placeholder: #59616b; /* 4.9:1 on --control-bg */
   --focus: #0a66c2;
@@ -64,6 +66,7 @@
   --bar-brightness: 0.7;
   --warn: #b58a3a;       /* 6.7:1 */
   --error: #d0605a;      /* 5.5:1 */
+  --accent: #4f86bd;     /* 5.4:1 */
   --control-bg: #16191e; /* --control-text 7.0:1 */
   --placeholder: #878787; /* 4.9:1 on --control-bg */
   --focus: #4f86bd;
@@ -135,12 +138,15 @@ h1, h2, h3, p, ol { margin: 0; padding: 0; }
 
 /* ---------- Header ---------- */
 
+/* Grid, not flex-wrap: the name must keep shrinking/wrapping beside the clock. The advisory
+   banner takes an implicit second row only while it is shown (hidden → no row, no gap). */
 #header {
   grid-area: header;
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
   align-items: baseline;
-  justify-content: space-between;
-  gap: 1em;
+  column-gap: 1em;
+  row-gap: clamp(6px, 0.9vw, 12px);
   min-width: 0;
 }
 
@@ -166,8 +172,61 @@ body[data-state="board"] #station-name {
   font-weight: 600;
   color: var(--text-muted);
   white-space: nowrap;
-  flex: none;
+  justify-self: end;
 }
+
+/* Service advisory (Phase 6): a slim, calm strip with a --warn accent, at most 2 lines. */
+#advisory {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: baseline;
+  gap: 0.8em;
+  min-width: 0;
+  padding: 0.3em 0.7em;
+  border-left: 0.25em solid var(--warn);
+  border-radius: 0.3em;
+  background: var(--surface);
+  color: var(--text);
+  font-size: clamp(1rem, 1.6vw, 1.35rem);
+  line-height: 1.3;
+}
+
+#advisory[hidden] { display: none; }
+
+#advisory-text {
+  flex: 1;
+  min-width: 0;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+
+/* Rotating advisories keep a 2-line height so the board doesn't refit every 15 s. */
+#advisory.is-multi #advisory-text { min-height: calc(2 * 1.3em); }
+
+#advisory-count {
+  flex: none;
+  font-size: 0.85em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+#advisory-count[hidden] { display: none; }
+
+/* "· as of 9:41 PM" when the server marks the response stale; styled like the counter. */
+#advisory-asof {
+  flex: none;
+  font-size: 0.85em;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+#advisory-asof[hidden] { display: none; }
+
+#elevator .asof { color: var(--text-dim); }
 
 /* ---------- Board ---------- */
 
@@ -220,6 +279,7 @@ body[data-state="board"] #station-name {
   column-gap: 0.4em;
 }
 
+
 .row {
   grid-column: 1 / -1;
   display: grid;
@@ -247,11 +307,14 @@ body[data-state="board"] #station-name {
   line-height: 1.15;
   letter-spacing: -0.01em;
   min-width: 0;
-  /* Never truncated: wraps (preferably after "/", where board.js adds <wbr>) onto at most
-     2 lines; fit-to-screen shrinks the scale to keep it there. */
+  /* Never truncated: wraps (only after "/", where board.js adds <wbr>, or at a space) onto at
+     most 2 lines; fit-to-screen shrinks the scale to keep it there. Words are never split, except
+     as a last resort at the floor scale (data-break, set by fit()) so nothing overlaps. */
   text-wrap: balance;
-  overflow-wrap: break-word;
+  overflow-wrap: normal;
 }
+
+#board[data-break] .dest { overflow-wrap: anywhere; }
 
 .t {
   white-space: nowrap;
@@ -273,6 +336,64 @@ body[data-state="board"] #station-name {
 
 .t2 { grid-column: 4; }
 .t3 { grid-column: 5; }
+
+/* Delays and cancellations, only as BART reports them (minutes are never changed). */
+.t.is-delayed { color: var(--warn); }
+
+.late {
+  font-size: 0.62em;
+  font-weight: 700;
+  margin-left: 0.15em;
+  color: var(--warn);
+}
+
+.t.is-cancelled {
+  color: var(--text-dim);
+  text-decoration: line-through;
+  text-decoration-thickness: 0.08em;
+}
+
+/* Bike icon (opt-in), at the end of the destination. */
+/* The last word and the bike icon never split across lines (board.js). */
+.dest-tail { white-space: nowrap; }
+
+.bike {
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  margin-left: 0.3em;
+  vertical-align: -0.08em;
+  color: var(--text-muted);
+}
+
+.bike svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+/* "Leave now" (opt-in walk time): shown in the cars cell instead of "N car", on two lines
+   ("Leave" / "now"), so it is no wider than the car count it replaces. The car count stays in the
+   cell, invisible, so the column keeps exactly its walk-Off width: destinations lose nothing. */
+.leave {
+  grid-column: 6;
+  grid-row: 1;
+  justify-self: end;
+  align-self: center;
+  width: min-content;
+  font-size: min(0.68em, 1.5rem); /* same as .cars: never under the ~16 px board floor */
+  font-weight: 800;
+  line-height: 1;
+  text-align: right;
+  color: var(--accent);
+}
+
+.row.is-leave .cars { grid-row: 1; visibility: hidden; }
 
 .cars {
   grid-column: 6;
@@ -306,8 +427,30 @@ body:is([data-state="loading"], [data-state="waiting"], [data-state="unknown"]) 
 
 /* ---------- Footer ---------- */
 
-#status {
+#foot {
   grid-area: footer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2em;
+  min-width: 0;
+}
+
+/* Elevator outage line (opt-in), above the status line. */
+#elevator {
+  font-size: clamp(0.9rem, 1.5vw, 1.25rem);
+  line-height: 1.3;
+  color: var(--text-muted);
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+
+#elevator[hidden] { display: none; }
+
+#status {
   font-size: clamp(0.9rem, 1.5vw, 1.25rem);
   color: var(--text-dim);
   white-space: nowrap;
@@ -439,7 +582,7 @@ body:is([data-state="board"], [data-state="empty"], [data-state="nodata"]) #stat
   touch-action: manipulation;
 }
 
-#settings :is(.filter-option, .times-option, .theme-option, .night-option) { font-weight: 600; }
+#settings :is(.filter-option, .times-option, .theme-option, .night-option, .extra-option) { font-weight: 600; }
 
 /* Filter: All / North / South on the first row, Platform buttons below at the same width.
    Theme uses the same 3-column grid. */
@@ -450,10 +593,10 @@ body:is([data-state="board"], [data-state="empty"], [data-state="nodata"]) #stat
 }
 #settings :is(.filter-option, .theme-option) { padding: 0 0.3em; min-width: 0; }
 
-#settings :is(.times-option, .night-option) { flex: 1 0 auto; }
-#settings :is(.times-option, .night-option) { min-width: 4em; }
+#settings :is(.times-option, .night-option, .extra-option) { flex: 1 0 auto; }
+#settings :is(.times-option, .night-option, .extra-option) { min-width: 4em; }
 
-#settings :is(.filter-option, .times-option, .theme-option, .night-option)[aria-pressed="true"] {
+#settings :is(.filter-option, .times-option, .theme-option, .night-option, .extra-option)[aria-pressed="true"] {
   background: var(--control-on-bg);
   color: var(--control-on-text);
 }
@@ -469,6 +612,38 @@ body:is([data-state="board"], [data-state="empty"], [data-state="nodata"]) #stat
 .schedule-label { color: var(--text-muted); white-space: nowrap; }
 #settings .schedule-step { padding: 0; font-weight: 700; font-size: 1.2em; }
 .schedule-time {
+  text-align: center;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+/* Extras (Phase 6): three Off/On rows and the walk-time stepper. */
+#settings-extras {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5em;
+}
+
+/* "Extras" is a section heading like Show/Theme; the settings under it get plain labels. */
+#settings-extras-label { margin-top: 0.6em; }
+.sheet-controls #settings-extras h3 {
+  font-size: 0.9em;
+  font-weight: 500;
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
+}
+
+#settings-walk {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 56px 4.5em 56px;
+  align-items: center;
+  gap: 8px 10px;
+  margin-top: 0.2em;
+}
+.sheet-controls #settings-walk h3 { margin-top: 0; }
+#settings .walk-step { padding: 0; font-weight: 700; font-size: 1.2em; }
+.walk-value {
   text-align: center;
   font-weight: 600;
   white-space: nowrap;

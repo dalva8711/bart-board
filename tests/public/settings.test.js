@@ -10,11 +10,17 @@ import {
   fold, matchStation,
 } from '../../public/settings.js';
 import { DEFAULT_THEME } from '../../public/theme.js';
+import { DEFAULT_EXTRAS } from '../../public/extras.js';
 
 const dir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures');
 const load = (name) => JSON.parse(readFileSync(path.join(dir, name), 'utf8'));
 
-const S = (extra = {}) => ({ station: 'MONT', platform: null, direction: null, timesPerRow: 3, theme: { ...DEFAULT_THEME }, ...extra });
+const S = (extra = {}) => ({
+  station: 'MONT', platform: null, direction: null, timesPerRow: 3, theme: { ...DEFAULT_THEME }, extras: { ...DEFAULT_EXTRAS }, ...extra,
+});
+/** A settings copy saved before Phase 6 (theme, no extras). */
+const S5 = (extra = {}) => ({ station: 'MONT', platform: null, direction: null, timesPerRow: 3, theme: { ...DEFAULT_THEME }, ...extra });
+const EX = (extra = {}) => ({ ...DEFAULT_EXTRAS, ...extra });
 /** A settings copy saved before Phase 4 (no theme). */
 const S4 = (extra = {}) => ({ station: 'MONT', platform: null, direction: null, timesPerRow: 3, ...extra });
 const TH = (extra = {}) => ({ ...DEFAULT_THEME, ...extra });
@@ -37,13 +43,15 @@ const throwing = {
 
 // ---------- DEFAULTS / validate ----------
 
-test('DEFAULTS are EMBR, all platforms, 3 times per row, the default theme, and frozen', () => {
+test('DEFAULTS are EMBR, all platforms, 3 times per row, the default theme and extras, and frozen', () => {
   assert.deepEqual({ ...DEFAULTS }, {
     station: 'EMBR', platform: null, direction: null, timesPerRow: 3,
     theme: { mode: 'sun', darkFrom: '19:00', darkTo: '07:00', nightDim: false },
+    extras: { advisories: true, elevators: false, bikes: false, walkMin: 0 },
   });
   assert.ok(Object.isFrozen(DEFAULTS));
   assert.ok(Object.isFrozen(DEFAULTS.theme));
+  assert.ok(Object.isFrozen(DEFAULTS.extras));
   assert.equal(validate(DEFAULTS).ok, true);
 });
 
@@ -61,6 +69,33 @@ test('validate: a 4-key copy (saved before Phase 4) gets DEFAULT_THEME', () => {
   assert.equal(v.ok, true);
   assert.deepEqual(v.settings, S({ platform: 2 }));
   assert.notEqual(v.settings.theme, DEFAULT_THEME);
+});
+
+test('validate: a copy without extras (saved before Phase 6) gets DEFAULT_EXTRAS', () => {
+  const v = validate(S5({ timesPerRow: 2 }));
+  assert.equal(v.ok, true);
+  assert.deepEqual(v.settings, S({ timesPerRow: 2 }));
+  assert.notEqual(v.settings.extras, DEFAULT_EXTRAS);
+});
+
+test('validate accepts good extras and returns a clean copy', () => {
+  for (const extras of [EX(), EX({ advisories: false }), EX({ elevators: true, bikes: true }), EX({ walkMin: 1 }), EX({ walkMin: 30 })]) {
+    const s = S({ extras });
+    const v = validate(s);
+    assert.deepEqual(v, { ok: true, settings: s }, JSON.stringify(extras));
+    assert.notEqual(v.settings.extras, extras);
+  }
+});
+
+test('validate rejects each bad extras field', () => {
+  const { bikes: _b, ...noBikes } = DEFAULT_EXTRAS;
+  const bad = [
+    EX({ advisories: 'true' }), EX({ advisories: 1 }), EX({ elevators: null }), EX({ bikes: 'no' }),
+    EX({ walkMin: -1 }), EX({ walkMin: 31 }), EX({ walkMin: 2.5 }), EX({ walkMin: '5' }), EX({ walkMin: null }),
+    noBikes, EX({ extra: 1 }),
+    null, [], 'on', undefined, true,
+  ];
+  for (const extras of bad) assert.deepEqual(validate(S({ extras })), { ok: false }, JSON.stringify(extras));
 });
 
 test('validate accepts every theme mode and keeps the schedule times when the mode is not schedule', () => {
@@ -156,6 +191,15 @@ test('loadLocal reads an old 4-key record with DEFAULT_THEME', () => {
   assert.equal(loadLocal(bad), null);
 });
 
+test('loadLocal reads a Phase 4/5 record (no extras) with DEFAULT_EXTRAS; bad extras → null', () => {
+  const st = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S5({ platform: 1 }) }) });
+  assert.deepEqual(loadLocal(st), { settings: S({ platform: 1 }) });
+  const saved = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S({ extras: EX({ walkMin: 7, bikes: true }) }) }) });
+  assert.deepEqual(loadLocal(saved).settings.extras, EX({ walkMin: 7, bikes: true }));
+  const bad = memoryStorage({ [STORAGE_KEY]: JSON.stringify({ settings: S({ extras: EX({ walkMin: 99 }) }) }) });
+  assert.equal(loadLocal(bad), null);
+});
+
 test('loadLocal returns null for missing, corrupt or invalid records', () => {
   assert.equal(loadLocal(memoryStorage()), null);
   assert.equal(loadLocal(null), null);
@@ -191,6 +235,16 @@ test('effective: a URL themeMode overrides theme.mode only', () => {
   // The saved copy is never mutated.
   assert.equal(saved.theme.mode, 'schedule');
   assert.equal(DEFAULTS.theme.mode, 'sun');
+});
+
+test('effective passes extras through (a copy), with defaults when missing', () => {
+  const saved = S({ extras: EX({ elevators: true, walkMin: 4 }) });
+  assert.deepEqual(effective(saved, {}).extras, EX({ elevators: true, walkMin: 4 }));
+  assert.deepEqual(effective(saved, { station: 'EMBR', themeMode: 'dark', timesPerRow: 2 }).extras, EX({ elevators: true, walkMin: 4 }));
+  assert.notEqual(effective(saved, {}).extras, saved.extras);
+  assert.deepEqual(effective(null, {}).extras, DEFAULT_EXTRAS);
+  assert.notEqual(effective(null, {}).extras, DEFAULT_EXTRAS);
+  assert.deepEqual(effective(S5(), {}).extras, DEFAULT_EXTRAS);
 });
 
 test('effective: a URL station other than the saved one drops the saved filter', () => {

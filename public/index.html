@@ -24,10 +24,19 @@
     <header id="header">
       <h1 id="station-name"></h1>
       <time id="clock" aria-label="Current time"></time>
+      <!-- Service advisory (Phase 6): hidden unless BART reports one for this station or system-wide. -->
+      <div id="advisory" role="status" hidden>
+        <p id="advisory-text"></p>
+        <span id="advisory-asof" hidden></span>
+        <span id="advisory-count" hidden></span>
+      </div>
     </header>
     <main id="board" aria-labelledby="station-name"></main>
     <p id="message" role="status">Loading departures…</p>
-    <footer id="status" data-freshness="fresh"></footer>
+    <div id="foot">
+      <p id="elevator" hidden></p>
+      <footer id="status" data-freshness="fresh"></footer>
+    </div>
   </div>
   <p id="rotate">Rotate the iPad to landscape</p>
   <dialog id="settings" aria-labelledby="settings-title"></dialog>
@@ -73,6 +82,36 @@
           </div>
         </div>
         <p id="settings-theme-status"></p>
+        <h3 id="settings-extras-label">Extras</h3>
+        <div id="settings-extras" role="group" aria-labelledby="settings-extras-label">
+          <div class="inline-setting">
+            <h3 id="settings-advisories-label">Advisories</h3>
+            <div class="segmented extras-toggle" data-extra="advisories" role="group" aria-labelledby="settings-advisories-label">
+              <button type="button" class="extra-option" data-on="false" aria-pressed="false">Off</button>
+              <button type="button" class="extra-option" data-on="true" aria-pressed="true">On</button>
+            </div>
+          </div>
+          <div class="inline-setting">
+            <h3 id="settings-elevators-label">Elevator outages</h3>
+            <div class="segmented extras-toggle" data-extra="elevators" role="group" aria-labelledby="settings-elevators-label">
+              <button type="button" class="extra-option" data-on="false" aria-pressed="true">Off</button>
+              <button type="button" class="extra-option" data-on="true" aria-pressed="false">On</button>
+            </div>
+          </div>
+          <div class="inline-setting">
+            <h3 id="settings-bikes-label">Bike icon</h3>
+            <div class="segmented extras-toggle" data-extra="bikes" role="group" aria-labelledby="settings-bikes-label">
+              <button type="button" class="extra-option" data-on="false" aria-pressed="true">Off</button>
+              <button type="button" class="extra-option" data-on="true" aria-pressed="false">On</button>
+            </div>
+          </div>
+          <div id="settings-walk" role="group" aria-labelledby="settings-walk-label">
+            <h3 id="settings-walk-label">Walk time</h3>
+            <button type="button" class="walk-step" data-step="-1" aria-label="Walk time: 1 minute less">−</button>
+            <output id="settings-walk-value" class="walk-value" aria-labelledby="settings-walk-label">Off</output>
+            <button type="button" class="walk-step" data-step="1" aria-label="Walk time: 1 minute more">+</button>
+          </div>
+        </div>
         </div>
         <button type="button" id="settings-done">Done</button>
       </div>

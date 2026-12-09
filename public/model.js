@@ -26,7 +26,10 @@ const sortKey = (dep) => (dep.leaving ? 0 : dep.minutes);
  * @param {object[]} platforms from /api/departures
  * @param {number} timesPerRow how many trains to keep per row
  * @returns {{ platform: number, directions: string[], rows: {
- *   destination: string, color: string|null, times: {minutes: number, leaving: boolean}[], cars: number|null }[] }[]}
+ *   destination: string, color: string|null,
+ *   times: { minutes: number, leaving: boolean, delayMinutes: number, cancelled: boolean }[],
+ *   cars: number|null, bikes: boolean }[] }[]}
+ * A row's `cars` and `bikes` come from its first (earliest) train.
  */
 export function buildRows(platforms, timesPerRow = 3) {
   if (!Array.isArray(platforms)) return [];
@@ -42,10 +45,17 @@ export function buildRows(platforms, timesPerRow = 3) {
       const key = `${destination}\u0000${color ?? d.line ?? ''}`;
       let row = groups.get(key);
       if (!row) {
-        row = { destination, color, times: [], cars: Number.isInteger(d.cars) ? d.cars : null };
+        row = { destination, color, times: [], cars: Number.isInteger(d.cars) ? d.cars : null, bikes: d.bikes === true };
         groups.set(key, row);
       }
-      if (row.times.length < timesPerRow) row.times.push({ minutes: d.minutes, leaving: d.leaving === true });
+      if (row.times.length < timesPerRow) {
+        row.times.push({
+          minutes: d.minutes,
+          leaving: d.leaving === true,
+          delayMinutes: typeof d.delayMinutes === 'number' && Number.isFinite(d.delayMinutes) ? d.delayMinutes : 0,
+          cancelled: d.cancelled === true,
+        });
+      }
     }
     const rows = [...groups.values()].sort(
       (a, b) => sortKey(a.times[0]) - sortKey(b.times[0]) || a.destination.localeCompare(b.destination),

@@ -14,12 +14,22 @@ const servers = [];
 afterEach(() => { while (servers.length) servers.pop().close(); });
 
 async function start(opts = {}) {
-  const state = { etdCalls: [], stationCalls: 0, etdImpl: () => fx('etd-embr.json'), stationsImpl: () => fx('stations.json'), t: Date.parse('2026-12-08T05:07:17Z') };
+  const { extras = true, ...appOpts } = opts;
+  const state = {
+    etdCalls: [], stationCalls: 0, bsaCalls: 0, elevCalls: 0,
+    etdImpl: () => fx('etd-embr.json'), stationsImpl: () => fx('stations.json'),
+    bsaImpl: () => fx('bsa.json'), elevImpl: () => fx('elev.json'),
+    t: Date.parse('2026-12-08T05:07:17Z'),
+  };
   const source = {
     async etd(abbr) { state.etdCalls.push(abbr); return state.etdImpl(abbr); },
     async stations() { state.stationCalls++; return state.stationsImpl(); },
   };
-  const server = createApp({ source, now: () => state.t, apiKey: KEY, ...opts }).listen(0, '127.0.0.1');
+  if (extras) {
+    source.bsa = async () => { state.bsaCalls++; return state.bsaImpl(); };
+    source.elev = async () => { state.elevCalls++; return state.elevImpl(); };
+  }
+  const server = createApp({ source, now: () => state.t, apiKey: KEY, ...appOpts }).listen(0, '127.0.0.1');
   await new Promise((r) => server.once('listening', r));
   servers.push(server);
   state.get = async (p) => { const res = await fetch(`http://127.0.0.1:${server.address().port}${p}`); return { res, text: await res.clone().text(), body: await res.json().catch(() => null) }; };
@@ -184,12 +194,155 @@ test('the API key never appears in any response or console output, including err
   try {
     const s = await start();
     s.etdImpl = () => { throw new BartError('network', { detail: 'boom' }); };
-    for (const p of ['/api/departures/EMBR', '/api/departures/ZZZZ', '/api/stations', '/api/health', '/api/nope']) bodies.push((await s.get(p)).text);
+    s.bsaImpl = () => { throw new BartError('network', { detail: 'boom' }); };
+    s.elevImpl = s.bsaImpl;
+    for (const p of ['/api/departures/EMBR', '/api/departures/ZZZZ', '/api/stations', '/api/health', '/api/nope', '/api/advisories', '/api/elevators']) bodies.push((await s.get(p)).text);
+    s.bsaImpl = () => fx('bsa.json');
+    s.elevImpl = () => fx('elev.json');
     s.etdImpl = () => fx('etd-embr.json');
     s.t += 60_000;
-    bodies.push((await s.get('/api/departures/EMBR')).text);
+    s.t += 10 * 60_000;
+    for (const p of ['/api/departures/EMBR', '/api/advisories', '/api/elevators']) bodies.push((await s.get(p)).text);
   } finally {
     Object.assign(console, orig);
   }
   for (const text of [...bodies, ...logged]) assert.ok(!text.includes(KEY));
+});
+
+// --- Phase 6: /api/advisories and /api/elevators ---
+const T0 = '2026-12-08T05:07:17.000Z';
+const ROUTES = [
+  { path: '/api/advisories', calls: 'bsaCalls', impl: 'bsaImpl', key: 'advisories', ttl: 60_000 },
+  { path: '/api/elevators', calls: 'elevCalls', impl: 'elevImpl', key: 'outages', ttl: 5 * 60_000 },
+];
+
+test('GET /api/advisories returns the normalized contract', async () => {
+  const s = await start();
+  const { res, body } = await s.get('/api/advisories');
+  assert.equal(res.status, 200);
+  assert.deepEqual(Object.keys(body).sort(), ['advisories', 'serverTime', 'stale', 'updatedAt']);
+  assert.equal(body.advisories.length, 1);
+  assert.equal(body.advisories[0].id, '560');
+  assert.equal(body.advisories[0].station, 'BART');
+  assert.equal(body.advisories[0].type, 'DELAY');
+  assert.match(body.advisories[0].text, /^Expect 30-minute delays/);
+  assert.equal(body.updatedAt, T0);
+  assert.equal(body.serverTime, T0);
+  assert.equal(body.stale, false);
+});
+
+test('"No delays reported." is advisories []', async () => {
+  const s = await start();
+  s.bsaImpl = () => fx('bsa-none.json');
+  const { res, body } = await s.get('/api/advisories');
+  assert.equal(res.status, 200);
+  assert.deepEqual(body.advisories, []);
+  assert.equal(body.stale, false);
+});
+
+test('GET /api/elevators returns outages matched to stations', async () => {
+  const s = await start();
+  const { res, body } = await s.get('/api/elevators');
+  assert.equal(res.status, 200);
+  assert.deepEqual(body, {
+    outages: [{ station: 'DUBL', text: 'Station' }, { station: 'MCAR', text: 'Station - Richmond/Bay Point' }],
+    updatedAt: T0, serverTime: T0, stale: false,
+  });
+});
+
+for (const r of ROUTES) {
+  test(`${r.path}: cached within the TTL, refetched after it`, async () => {
+    const s = await start();
+    await s.get(r.path);
+    s.t += r.ttl - 1000;
+    const { body } = await s.get(r.path);
+    assert.equal(s[r.calls], 1);
+    assert.equal(body.updatedAt, T0);
+    assert.notEqual(body.serverTime, T0);
+    s.t += 2000;
+    await s.get(r.path);
+    assert.equal(s[r.calls], 2);
+  });
+
+  test(`${r.path}: concurrent requests share one upstream call`, async () => {
+    const s = await start();
+    const orig = s[r.impl];
+    s[r.impl] = () => new Promise((resolve) => setTimeout(() => resolve(orig()), 30));
+    const all = await Promise.all([s.get(r.path), s.get(r.path), s.get(r.path)]);
+    assert.equal(s[r.calls], 1);
+    for (const { res } of all) assert.equal(res.status, 200);
+  });
+
+  test(`${r.path}: failure after success is 200 stale with the original updatedAt; 60 s back-off`, async () => {
+    const s = await start();
+    const first = (await s.get(r.path)).body;
+    s.t += r.ttl + 1000;
+    s[r.impl] = () => { throw new BartError('timeout'); };
+    const { res, body } = await s.get(r.path);
+    assert.equal(res.status, 200);
+    assert.equal(body.stale, true);
+    assert.equal(body.updatedAt, T0);
+    assert.equal(body.serverTime, new Date(Date.parse(T0) + r.ttl + 1000).toISOString());
+    assert.deepEqual(body[r.key], first[r.key]);
+    s.t += 30_000;
+    await s.get(r.path);
+    assert.equal(s[r.calls], 2);
+    s.t += 31_000;
+    await s.get(r.path);
+    assert.equal(s[r.calls], 3);
+  });
+
+  test(`${r.path}: failure with no earlier data is 502 upstream_unavailable`, async () => {
+    const s = await start();
+    s[r.impl] = () => { throw new BartError('network'); };
+    const { res, body } = await s.get(r.path);
+    assert.equal(res.status, 502);
+    assert.deepEqual(body, { error: 'upstream_unavailable' });
+  });
+
+  test(`${r.path}: a BART error body is a failure, not data`, async () => {
+    const s = await start();
+    s[r.impl] = () => fx('etd-error.json');
+    assert.equal((await s.get(r.path)).res.status, 502);
+  });
+
+  test(`${r.path}: a source without bsa/elev answers 502 instead of crashing`, async () => {
+    const s = await start({ extras: false });
+    const { res, body } = await s.get(r.path);
+    assert.equal(res.status, 502);
+    assert.deepEqual(body, { error: 'upstream_unavailable' });
+  });
+}
+
+test('mock mode serves the bsa and elev fixtures', async () => {
+  const server = createApp({ mock: true }).listen(0, '127.0.0.1');
+  await new Promise((r) => server.once('listening', r));
+  servers.push(server);
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const adv = await (await fetch(`${base}/api/advisories`)).json();
+  assert.equal(adv.advisories.length, 1);
+  assert.equal(adv.stale, false);
+  assert.ok(adv.serverTime);
+  const elev = await (await fetch(`${base}/api/elevators`)).json();
+  assert.deepEqual(elev.outages.map((o) => o.station), ['DUBL', 'MCAR']);
+  assert.ok(elev.serverTime);
+});
+
+test('advisory/elevator results never touch /api/health upstream (departures/stations only)', async () => {
+  const s = await start();
+  await s.get('/api/stations'); // warm the station list so the elev loader does not record it
+  const base = (await s.get('/api/health')).body.upstream;
+  s.t += 1000;
+  for (const r of ROUTES) assert.equal((await s.get(r.path)).res.status, 200);
+  assert.deepEqual((await s.get('/api/health')).body.upstream, base, 'success must not set lastSuccessAt');
+  s.t += 10 * 60_000;
+  s.bsaImpl = () => { throw new BartError('timeout'); };
+  s.elevImpl = s.bsaImpl;
+  for (const r of ROUTES) await s.get(r.path);
+  assert.equal(s.bsaCalls, 2);
+  assert.equal(s.elevCalls, 2);
+  const h = (await s.get('/api/health')).body.upstream;
+  assert.equal(h.lastError, null);
+  assert.equal(h.lastErrorAt, null);
+  assert.equal(h.lastSuccessAt, base.lastSuccessAt);
 });

@@ -3,24 +3,27 @@
 // theme key" (optional on input, always in output); docs/phases/VERCEL-PREP.md (localStorage only,
 // stored record is { settings }).
 import { DEFAULT_THEME, THEME_MODES, validateTheme, isPlainObject } from './theme.js';
+import { DEFAULT_EXTRAS, validateExtras } from './extras.js';
 
 export const STORAGE_KEY = 'bartBoard.settings.v1';
 
-// The storage key stays v1: records saved before Phase 4 have no `theme` and still load.
+// The storage key stays v1: records saved before Phase 4 have no `theme` (and before Phase 6 no
+// `extras`) and still load.
 export const DEFAULTS = Object.freeze({
-  station: 'EMBR', platform: null, direction: null, timesPerRow: 3, theme: DEFAULT_THEME,
+  station: 'EMBR', platform: null, direction: null, timesPerRow: 3, theme: DEFAULT_THEME, extras: DEFAULT_EXTRAS,
 });
 
 const REQUIRED = ['station', 'platform', 'direction', 'timesPerRow'];
-const OPTIONAL = ['theme'];
+const OPTIONAL = ['theme', 'extras'];
 const STATION_RE = /^[A-Z0-9]{4}$/;
 const DIRECTIONS = ['North', 'South'];
 const TIMES = [2, 3];
 
 /**
  * Shape check only (no station-list check: an unknown station shows "Unknown station").
- * The four original keys are required; `theme` is optional (missing → DEFAULT_THEME, present →
- * validated strictly). Unknown keys are rejected. The output always includes `theme`.
+ * The four original keys are required; `theme` and `extras` are optional (missing → DEFAULT_THEME /
+ * DEFAULT_EXTRAS, present → validated strictly). Unknown keys are rejected. The output always
+ * includes both.
  * @returns {{ ok: true, settings: object } | { ok: false }}
  */
 export function validate(obj) {
@@ -39,7 +42,13 @@ export function validate(obj) {
     if (!t.ok) return { ok: false };
     theme = t.theme;
   }
-  return { ok: true, settings: { station, platform, direction, timesPerRow, theme } };
+  let extras = { ...DEFAULT_EXTRAS };
+  if (Object.hasOwn(obj, 'extras')) {
+    const e = validateExtras(obj.extras);
+    if (!e.ok) return { ok: false };
+    extras = e.extras;
+  }
+  return { ok: true, settings: { station, platform, direction, timesPerRow, theme, extras } };
 }
 
 /**
@@ -122,6 +131,7 @@ export function effective(saved, overrides = {}) {
   if (o.timesPerRow !== undefined) out.timesPerRow = o.timesPerRow;
   out.theme = { ...(base.theme ?? DEFAULT_THEME) };
   if (o.themeMode !== undefined) out.theme.mode = o.themeMode;
+  out.extras = { ...(base.extras ?? DEFAULT_EXTRAS) };
   const urlFilter = o.platform !== undefined || o.direction !== undefined;
   if (urlFilter || out.station !== base.station) {
     out.platform = o.platform ?? null;

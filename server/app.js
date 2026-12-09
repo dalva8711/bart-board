@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createCache } from './cache.js';
-import { normalizeEtd, normalizeStations } from './normalize.js';
+import { normalizeAdvisories, normalizeElevators, normalizeEtd, normalizeStations } from './normalize.js';
 import { liveSource, mockSource } from './sources.js';
 // Static JSON imports (not readFileSync + computed paths) so Vercel's bundler always includes them.
 import pkg from '../package.json' with { type: 'json' };
@@ -18,6 +18,9 @@ const defaultFixturesDir = path.join(rootDir, 'tests', 'fixtures');
 const ETD_TTL_MS = 20_000;
 const STATIONS_TTL_MS = 24 * 60 * 60 * 1000;
 const STATIONS_RETRY_MS = 60_000;
+const ADVISORIES_TTL_MS = 60_000;
+const ELEVATORS_TTL_MS = 5 * 60 * 1000;
+const EXTRAS_RETRY_MS = 60_000;
 const ABBR_RE = /^[A-Za-z0-9]{4}$/;
 
 /**
@@ -57,7 +60,7 @@ export function deploymentBuild(id) {
  * default-exports it for Vercel. Tests start it on a random port.
  * @param {{
  *   mock?: boolean,
- *   source?: { etd(abbr: string): Promise<object>, stations(): Promise<object> },
+ *   source?: { etd(abbr: string): Promise<object>, stations(): Promise<object>, bsa?(): Promise<object>, elev?(): Promise<object> },
  *   apiKey?: string,
  *   now?: () => number,
  *   fixturesDir?: string,
@@ -66,6 +69,7 @@ export function deploymentBuild(id) {
  * }} options  `source`, `now` and `deploymentId` exist so tests can inject fakes. When
  *   `deploymentId` (default `VERCEL_DEPLOYMENT_ID`, else `VERCEL_GIT_COMMIT_SHA`) is set, the health `build` comes from
  *   it, because public/ is not readable inside a Vercel function; otherwise from hashing `publicDir`.
+ *   A `source` without `bsa`/`elev` makes /api/advisories and /api/elevators answer 502.
  */
 export function createApp({
   mock = false,
@@ -96,6 +100,8 @@ export function createApp({
 
   const stationsCache = createCache({ ttlMs: STATIONS_TTL_MS, failureTtlMs: STATIONS_RETRY_MS, now });
   const etdCache = createCache({ ttlMs: ETD_TTL_MS, now });
+  const advisoriesCache = createCache({ ttlMs: ADVISORIES_TTL_MS, failureTtlMs: EXTRAS_RETRY_MS, now });
+  const elevatorsCache = createCache({ ttlMs: ELEVATORS_TTL_MS, failureTtlMs: EXTRAS_RETRY_MS, now });
 
   /** Never throws: live list, else last good, else the bundled snapshot (updatedAt null). */
   async function getStations() {
@@ -139,6 +145,43 @@ export function createApp({
       serverTime: new Date(now()).toISOString(),
       stale: result.stale,
       platforms: result.value.platforms,
+    });
+  });
+
+  // Phase 6 extras: one shared upstream call per TTL for every board, last good copy (stale) on failure.
+  // Not wrapped in tracked(): /api/health's `upstream` is about the departures/stations feeds only.
+  app.get('/api/advisories', async (req, res) => {
+    if (typeof upstream.bsa !== 'function') return res.status(502).json({ error: 'upstream_unavailable' });
+    let result;
+    try {
+      result = await advisoriesCache.get('bsa', async () => normalizeAdvisories(await upstream.bsa()));
+    } catch {
+      return res.status(502).json({ error: 'upstream_unavailable' });
+    }
+    res.json({
+      advisories: result.value,
+      updatedAt: new Date(result.fetchedAt).toISOString(),
+      serverTime: new Date(now()).toISOString(),
+      stale: result.stale,
+    });
+  });
+
+  app.get('/api/elevators', async (req, res) => {
+    if (typeof upstream.elev !== 'function') return res.status(502).json({ error: 'upstream_unavailable' });
+    let result;
+    try {
+      result = await elevatorsCache.get('elev', async () => {
+        const raw = await upstream.elev();
+        return normalizeElevators(raw, (await getStations()).stations);
+      });
+    } catch {
+      return res.status(502).json({ error: 'upstream_unavailable' });
+    }
+    res.json({
+      outages: result.value,
+      updatedAt: new Date(result.fetchedAt).toISOString(),
+      serverTime: new Date(now()).toISOString(),
+      stale: result.stale,
     });
   });
 
