@@ -5,14 +5,15 @@
   "description": "Live BART platform board for an iPad in Guided Access, hosted on Vercel.",
   "type": "module",
   "engines": {
-    "node": ">=24"
+    "node": "26.x"
   },
   "scripts": {
     "start": "node --env-file-if-exists=.env server/index.js",
     "dev": "node --watch --env-file-if-exists=.env server/index.js",
     "mock": "node --watch --env-file-if-exists=.env server/index.js --mock",
     "test": "node --test \"tests/server/**/*.test.js\" \"tests/public/**/*.test.js\"",
-    "test:ui": "playwright test"
+    "test:ui": "playwright test",
+    "check:deploy": "node --env-file-if-exists=.env scripts/check-deploy.js"
   },
   "dependencies": {
     "express": "^5.3.0"

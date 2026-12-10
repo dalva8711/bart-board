@@ -1,8 +1,7 @@
 # BART Board
 
 A live BART departure board hosted on **Vercel** and shown full-screen on an iPad Air (iOS 27,
-landscape) locked in Guided Access. Deploying to Vercel is the last phase (Phase 7); until then it
-runs locally. The full roadmap is in `docs/PLAN.md`, and decisions are recorded in `docs/DECISIONS.md`.
+landscape) locked in Guided Access. Phase 7 (deploying to Vercel) is the last phase. Vercel deploys from GitHub `main`. The full roadmap is in `docs/PLAN.md`, and decisions are recorded in `docs/DECISIONS.md`.
 
 ## Rules
 
@@ -11,7 +10,7 @@ runs locally. The full roadmap is in `docs/PLAN.md`, and decisions are recorded 
    2. **Approve:** show the plan and wait for the user. Write no code before approval.
    3. **Build** with the agents. If the plan proves wrong, stop, update the plan file and check in again.
    4. **Verify:** `npm test`, `npm run test:ui`, a `qa-playwright` pass (for UI changes) and `/code-review`.
-   5. **Close out:** add an Outcome section to the phase file, tick the boxes in PLAN.md and commit.
+   5. **Close out:** add an Outcome section to the phase file, tick the boxes in PLAN.md, then commit on a branch, push, open a PR and merge it, so GitHub `main` matches the finished phase. Once the Vercel project is linked, **merging to `main` is a production deploy**: merge only finished, verified work, and say in the report that it deployed.
 2. **No clutter.** The board shows departures and nothing else by default. No visible buttons or chrome. Settings sit behind a hidden long-press. Any extra feature is off by default or auto-hides.
 3. **Must run locally (macOS) and on Vercel (Linux, serverless).**
    - npm scripts are plain `node ...` commands: no `&&` chains, `rm -rf`, `VAR=x cmd` or bash.
@@ -33,12 +32,14 @@ runs locally. The full roadmap is in `docs/PLAN.md`, and decisions are recorded 
 | `npm start` | Local start without watch (production runs on Vercel through the root `index.js`) |
 | `npm test` | Server and front-end logic unit tests (`node --test`) |
 | `npm run test:ui` | Playwright tests in WebKit at both iPad Air sizes (starts its own mock server on port 8181) |
+| `npm run check:deploy -- <url>` | Runs the production checks against a deployed (or local) URL: page, headers, live data, `/api/settings` 404, and no `BART_API_KEY` in any response |
 
 ## Layout
 
 - `index.js` (root): the Vercel entry. It default-exports the Express app and doesn't listen. `vercel.json`: region `sfo1`, `Cache-Control: no-cache`
 - `server/`: Express app (`app.js` builds the app, `index.js` starts it locally) and the BART client. No settings store: settings live only in the iPad's `localStorage`, and there is no `/api/settings`
 - `public/`: the board page, served as-is
+- `scripts/`: dev tools that aren't part of the app (`check-deploy.js`)
 - `tests/server/`, `tests/public/` (unit tests for pure `public/` modules), `tests/ui/` (`helpers.js` holds the shared fixtures), `tests/fixtures/` (real BART responses; `etd-empty.json` is hand-made)
 - `docs/`: PLAN, DECISIONS, phase plans
 
@@ -46,7 +47,7 @@ runs locally. The full roadmap is in `docs/PLAN.md`, and decisions are recorded 
 
 | Agent | Owns |
 |-------|------|
-| `bart-backend` | `server/`, `tests/server/`, root `index.js`, `vercel.json` |
+| `bart-backend` | `server/`, `tests/server/`, `scripts/`, root `index.js`, `vercel.json` |
 | `board-ui` | `public/`, `tests/public/` |
 | `qa-playwright` | Testing through Playwright MCP, `tests/ui/`. Reports problems and doesn't fix app code. |
 
