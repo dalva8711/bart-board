@@ -307,10 +307,13 @@ The code was made Vercel-ready ahead of time (`docs/phases/VERCEL-PREP.md`): roo
 `vercel.json` (region `sfo1`, `Cache-Control: no-cache`), build id from `VERCEL_DEPLOYMENT_ID`, no
 server-side files, and no `/api/settings`. This phase does the actual deploy.
 
+- [x] Repo ready to import: GitHub `main` up to date (it was still at Phase 0), `.env` never committed, unit and UI tests green. *(Phase 7 prep, 2026-12-09)*
+- [x] `engines.node` pinned to `"26.x"` (Vercel maps `>=24` to 26.x anyway; matches local Node 26).
+- [x] `npm run check:deploy -- <url>` runs the production checks below, key-leak scan included. Dry run passed against a local `npm start` with live BART.
 - [ ] Import the GitHub repo into Vercel (Hobby). Framework preset: Express / Other, no build command.
 - [ ] Set `BART_API_KEY` for Production (and Preview, if previews are used). Never in the repo.
-- [ ] Check the Node version Vercel picked from `engines.node` (pin `"24.x"` if the build log warns).
-- [ ] Verify production: `/` serves the board, `/api/health` shows `build`, `/api/departures/EMBR` returns live data, `/api/settings` is a 404, and the key appears in no response.
+- [ ] Check the build log shows Node 26.x (from `engines.node`).
+- [ ] Verify production with `npm run check:deploy -- https://<project>.vercel.app`: `/` serves the board, `/api/health` shows `build`, `/api/departures/EMBR` returns live data, `/api/settings` is a 404, and the key appears in no response.
 - [ ] A second deploy changes `build`, and an open board reloads by itself within about 5 min.
 - [ ] Optional: a custom domain.
 - [ ] iPad: open the Vercel URL, Add to Home Screen, set the station inside the app, Guided Access (`docs/IPAD-SETUP.md`).

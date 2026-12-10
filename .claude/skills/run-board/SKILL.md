@@ -36,5 +36,6 @@ Dev: the server's stdout (background task output). Production: Vercel dashboard 
 
 ## Production (Vercel, from Phase 7)
 - Entry: the root `index.js` default-exports the app. `public/` is served by the CDN, and `vercel.json` sets the region (`sfo1`) and `Cache-Control: no-cache`.
-- Check: `curl -s https://<project>.vercel.app/api/health`. A new deploy shows a new `build`.
+- Check: `npm run check:deploy -- https://<project>.vercel.app` runs every production check (it reads `BART_API_KEY` from `.env` for the leak scan). The same works against a local `npm start` at `http://127.0.0.1:8080`. Quick look: `curl -s https://<project>.vercel.app/api/health`. A new deploy shows a new `build`.
+- If live BART calls fail only on Vercel (Node 26 `fetch` uses HTTP/2 there): set `VERCEL_FETCH_DISABLE_H2=1` in the project env vars and redeploy.
 - Deploys happen on push to `main` (Git integration). Don't deploy or link a Vercel project outside Phase 7 unless the user asks.

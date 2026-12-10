@@ -57,6 +57,9 @@
 | 2026-12-08 | `/api/advisories` cached 60 s, `/api/elevators` 5 min (coalesced, last-good fallback). The board polls advisories every 60 s and elevators every **2 min**, only when the extra is on. Neither feed counts toward `/api/health` `upstream` | Server TTL + poll interval stays well under the 10-min hide rule, even with one failed poll. Health keeps describing departures and stations only. |
 | 2026-12-08 | A notice served with `stale: true` stays visible with a muted "· as of 9:41 PM" (Pacific); it still hides at 10 min old | Rule 5 (mark old data) without removing an advisory exactly when BART is struggling. |
 | 2026-12-08 | "Leave now" sits in its row's cars cell (the car count is hidden underneath, so the column width doesn't change); destinations never break mid-word. With bikes on, the icon stays attached to the last word | QA found an extra column squeezed names and trimmed a train. Turning walk time on now changes nothing else on the board. |
+| 2026-12-09 | `engines.node` pinned to **`26.x`** (was `>=24`) | Vercel maps `>=24` to the latest 26.x anyway; pinning makes it explicit and matches the Node 26 every local test runs on. Node 26's `fetch` uses HTTP/2 on Vercel; `server/` never reads `statusText`, and `VERCEL_FETCH_DISABLE_H2=1` is the fallback if BART misbehaves. |
+| 2026-12-09 | `npm run check:deploy -- <url>` (`scripts/check-deploy.js`) runs the production checks against any URL, the key-leak scan included | There's no local Vercel build without linking the project, so this is how a deploy (or a local `npm start`) gets verified the same way every time. |
+| 2026-12-09 | Claude commits, pushes and merges its own phase PRs; GitHub `main` matches each finished phase | Vercel deploys from GitHub `main`, which had fallen behind at Phase 0. |
 
 ## BART API notes (observed 2026-12-07)
 

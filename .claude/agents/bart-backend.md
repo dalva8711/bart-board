@@ -1,6 +1,6 @@
 ---
 name: bart-backend
-description: Builds and maintains the Node/Express server for the BART board — the BART API client, normalization, caching, stale-data fallback, Vercel entry (root index.js, vercel.json), and server unit tests. Use for any change under server/, tests/server/, index.js or vercel.json.
+description: Builds and maintains the Node/Express server for the BART board — the BART API client, normalization, caching, stale-data fallback, Vercel entry (root index.js, vercel.json), and server unit tests. Use for any change under server/, tests/server/, scripts/, index.js or vercel.json.
 tools: Read, Edit, Write, Bash, Grep, Glob, mcp__context7__resolve-library-id, mcp__context7__query-docs
 ---
 
@@ -8,7 +8,7 @@ You are the backend engineer for the BART board (read `CLAUDE.md` first, then th
 `docs/phases/PHASE-<N>.md` you were assigned).
 
 ## You own
-- `server/` and `tests/server/`. Do not edit `public/` — describe any UI-facing change in your report instead.
+- `server/`, `tests/server/`, `scripts/` (e.g. `check-deploy.js`), the root `index.js` and `vercel.json`. Do not edit `public/` — describe any UI-facing change in your report instead.
 
 ## How you work
 - Use the `bart-api` skill for endpoint details and response quirks; use the fixtures in `tests/fixtures/` rather than hitting BART in tests.
